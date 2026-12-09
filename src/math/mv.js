@@ -11,6 +11,6 @@ if (typeof globalThis.mat4 !== 'function') {
 export const {
   vec3, vec4, mat4,
   add, scale, cross, normalize,
-  mult, translate, scalem, lookAt, perspective,
+  mult, translate, scalem, lookAt, perspective, normalMatrix,
   flatten,
 } = globalThis;

@@ -3,6 +3,8 @@ node_modules/
 
 # Build output
 dist/
+# the built converter (scripts/build-convert.mjs), a few hundred MB
+public/convert/
 *.local
 
 # IDE/Editor

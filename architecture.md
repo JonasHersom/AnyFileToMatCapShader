@@ -429,3 +429,37 @@ Not decided explicitly yet; change them here if you disagree.
 - Two explicit upload buttons (MatCap source / model); drag-and-drop onto the canvas is a MatCap upload.
 - No web worker unless the spike shows the page freezing.
 - No export button, MSAA, auto-rotate, or background options.
+
+
+---
+
+## 12. As built
+
+What was built, and where it differs from the plan above. Everything marked "read from source" comes from reading `src/convert/`, not from running it: nothing could be run on the machine this was written on (no WebGPU, no network, so convert was never built). **Test it in a browser.**
+
+**Layout.** The real folders differ from §4: `src/gpu/` (`device.js`, `buffers.js`, `pipeline.js`) replaces `gpu.js` and the copied webgpu-utils; `src/renderer/renderer.js` is lowercase; `src/math/mv.js` wraps the MV.js globals; the course helpers live in `public/lib/`. `basic.wgsl` was replaced by `matcap.wgsl`.
+
+**§7 decision: option C, without postMessage.** Option A is not possible: convert's handlers need its own build (bun, prebuilt tools in `built/`, WASM, workers) and are chosen by a path search that lives in `src/main.ts`; convert's own tests start the whole built app in a headless browser and call `window.tryConvertByTraversing`. So `convertAdapter.js` does the same: `scripts/build-convert.mjs` builds convert and copies it to `public/convert/`, and the adapter loads that into a hidden **same-origin** iframe and calls `tryConvertByTraversing(files, from, to)` directly. No `postMessage`, nothing is imported from `src/convert/`, and convert is not edited. The adapter finds the `from` formats by extension / MIME type in `window.handlerDefs`, asks for the target `image/png` or `model/obj`, copies the bytes into the iframe's realm (its handlers use `instanceof Uint8Array`), and runs one conversion at a time (convert keeps its search state in module variables). It knows the converter is ready when convert logs `Built initial format list.`.
+
+**Spike answers (read from source):**
+
+1. No empty submodule folders: `src/convert/src/handlers/` has all 89 files. (Convert's other tools come from `prebuilt/` and `bun run build:assemble`.)
+2. Convert's tests run the built app in puppeteer and use `window.tryConvertByTraversing` / `window.handlerDefs`. That is what the adapter uses.
+3. Convert's `vite.config.js` has `base: './'` and builds its URLs from `import.meta.env.BASE_URL`, so it works from a sub-folder; it is placed at `convert/` next to our `index.html`. **Not verified by a deployment test.**
+4. `FileData` is `{ name: string, path?: string, bytes: Uint8Array }`. A path node is `{ handler, format }`; `ConvertPathNode` in `FormatHandler.ts`.
+5. Not done: no handlers were removed. Convert is loaded lazily and only at the first file the browser cannot decode itself. Size of `dist/` unknown (never built).
+6. Handlers run in workers (`offload`), so the page does not freeze. ffmpeg wants cross-origin isolation: the dev/preview server sends COOP/COEP, a production server should (README). Without it convert's `mini-coi.js` tries a service-worker workaround.
+7. `scripts/build-convert.mjs` runs convert's `cache:build`, which writes `dist/cache.json` (its list of formats). If that step fails, the converter still works but starts slowly.
+8. Not done: the accepted extensions are whatever convert's graph can reach, computed at runtime. The panel shows a general hint only. Convert's `threejs` handler reads STL, PLY, GLB, GLTF, FBX, DAE, 3MF and writes OBJ, so the model upload accepts those.
+
+**Other deviations.**
+
+- `matcapGenerate.wgsl` clamps `n.z` in `atan2` (`atan2(0, 0)` is undefined at the poles of the rim).
+- The generator flattens the image on white *before* building the mip chain (a canvas draw), so transparent areas do not darken the blur; the shader's `mix(white, rgb, a)` stays as a second safety.
+- The generated MatCap is a separate state: choosing a built-in thumbnail hides the sliders and shows "Use my generated MatCap" to come back without converting again.
+- A drop anywhere on the page is a MatCap upload (models have their own button).
+- Converting a file stops when a newer file, a thumbnail, or another model is chosen (`AbortController` + job ids).
+- Cut as planned: export button, MatCap method / resolution / contrast options, MSAA, auto-rotate, background options.
+- **The iframe loads `convert/index.html`, not `convert/`.** The Vite dev server only serves files of `public/` by their full name; for the folder url it falls back to our own `index.html`, which would load this app inside itself. The adapter also recognises that case (a `#canvas` in the iframe) and fails with a message instead of waiting for the timeout.
+- **`build:convert` and the outer git repo.** Convert patches its downloaded sources with `git apply --directory=built/<name>`, run in `src/convert/`. Inside our repo `git apply` silently skips those patches (exit code 0), and convert's vite build then fails with `"SimpleTTS" is not exported …` / `"Decrypter" is not exported …`. `scripts/build-convert.mjs` sets `GIT_CEILING_DIRECTORIES` so git does not see our repo, assembles with `--force` the first time (convert's hash only covers inputs, so unpatched output looks up to date), and checks that the patches went in. Found by running it on Windows, reproduced with plain git.
+- Tests: `npm test` covers the parameter packing, format matching, the adapter, the iframe loader (with fakes) and the input pipeline. The shaders, the iframe against the real convert, and the UI were not run.

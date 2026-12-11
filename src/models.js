@@ -8,4 +8,7 @@ export const MODELS = [
   { id: 'beaver', name: 'Beaver', url: 'models/beaver.obj' },
   { id: 'platypus', name: 'Platypus', url: 'models/platypus.obj' },
   { id: 'teapot', name: 'Teapot', url: 'models/teapot.obj' },
+  { id: 'dragon', name: 'Dragon', url: 'models/dragon.obj' },
+  { id: 'armadillo', name: 'Armadillo', url: 'models/armadillo.obj' },
+  { id: 'bunny', name: 'Bunny', url: 'models/bunny.obj' },
 ];

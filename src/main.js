@@ -7,9 +7,11 @@ import { createSphereMesh } from './model/primitives.js';
 import { uploadMesh } from './model/gpuMesh.js';
 import { MODELS } from './models.js';
 import { MATCAPS } from './matcaps.js';
-import { loadMatCapTexture } from './matcap/matcapTexture.js';
+import { loadMatCapTexture, loadMatCapTextureFromBlob } from './matcap/matcapTexture.js';
+import { openSavedMatCaps, uniqueName } from './matcap/savedMatCaps.js';
 import { createMatCapGenerator } from './matcap/generateMatCap.js';
-import { DEFAULT_PARAMS, PARAM_SPECS } from './matcap/params.js';
+import { createMatCapPreview } from './matcap/matcapPreview.js';
+import { DEFAULT_PARAMS, PARAM_SPECS, PRESETS, TABS, applyPreset, wrapDegrees } from './matcap/params.js';
 import { fileToImage } from './imageSource/toImage.js';
 import { fileToObjText } from './imageSource/toObj.js';
 import { createUi } from './ui/panel.js';
@@ -80,14 +82,30 @@ async function main() {
   let latestMatCapRequest = 0;
   let matcapFailed = false;
 
+  // the MatCaps the user saved: id -> { id, name, blob, url }
+  const savedMatCaps = new Map();
+  let savedStore = null;
+
+  function showSavedMatCaps() {
+    ui.setSavedMatCaps([...savedMatCaps.values()]);
+    ui.selectMatCap(currentMatCapId);
+  }
+
+  function addSavedMatCap(record) {
+    savedMatCaps.set(record.id, { ...record, url: URL.createObjectURL(record.blob) });
+  }
+
   async function chooseMatCap(id) {
-    const matcap = MATCAPS.find(m => m.id === id);
+    const matcap = MATCAPS.find(m => m.id === id) ?? savedMatCaps.get(id);
+    if (!matcap) return;
     cancelMatCapJob();                // a conversion that is still running must not replace this choice
     const request = ++latestMatCapRequest;
     try {
       let texture = matcapTextures.get(id);
       if (!texture) {
-        texture = await loadMatCapTexture(device, matcap.url);
+        texture = matcap.blob
+          ? await loadMatCapTextureFromBlob(device, matcap.blob)
+          : await loadMatCapTexture(device, matcap.url);
         matcapTextures.set(id, texture);
       }
       if (request !== latestMatCapRequest) return;   // the user clicked on another MatCap meanwhile
@@ -108,8 +126,11 @@ async function main() {
 
   // generating a MatCap from any file 
   const generator = createMatCapGenerator(device);
+  const preview = createMatCapPreview({ device, canvas: ui.previewCanvas, format: gpu.canvasFormat });
   const params = { ...DEFAULT_PARAMS };
   let showingGenerated = false;
+  let sourceName = 'matcap';       // the file the MatCap was made from, for the name of the export
+  let matcapDirty = false;         // params changed: the next frame redraws the MatCap
   let matcapJob = 0;                  // id of the newest job, older ones are ignored when they finish
   let matcapAbort = null;
   let previewUrl = null;
@@ -120,6 +141,18 @@ async function main() {
     ui.setPreview(url);
   }
 
+  // Slider events, drags and presets only mark the MatCap as changed. The next frame draws it
+  // once (one 512x512 pass and its mips) and updates the sphere preview, however many events
+  // came in between.
+  function requestMatCapRender() { matcapDirty = true; }
+
+  function flushMatCap() {
+    if (!matcapDirty || !showingGenerated) return;
+    matcapDirty = false;
+    generator.render(params);
+    preview.draw(generator.texture);
+  }
+
   function showGenerated() {
     renderer.setMatCap(generator.texture);
     currentMatCapId = null;
@@ -128,6 +161,7 @@ async function main() {
     ui.selectMatCap(null);
     ui.showGeneratedControls(true);
     ui.showUseGenerated(false);
+    requestMatCapRender();            // draws the sphere preview too
   }
 
   function cancelMatCapJob() {
@@ -154,11 +188,12 @@ async function main() {
       report('Generating the MatCap…');
       generator.setSource(image.bitmap);
       image.bitmap.close();            // the GPU has its own copy now
-      generator.render(params);
       setPreview(image.previewUrl);
-      const how = image.converted ? ' (converted first)' : '';
+      sourceName = file.name.replace(/\.[^.]*$/, '') || 'matcap';
+      const how = image.renderedAsText ? ' (the text, drawn as a page)' : image.converted ? ' (converted first)' : '';
       image = null;                    // the preview owns its url now
       showGenerated();
+      flushMatCap();                   // the user should not see the old sphere for a frame
       ui.status.show(`MatCap made from ${file.name}${how}.`, { hideAfterMs: 5000 });
     } catch (error) {
       if (job === matcapJob) ui.status.error(error.message);
@@ -174,23 +209,84 @@ async function main() {
     }
   }
 
-  ui.setControls(PARAM_SPECS, params, (key, value) => {
+  ui.setControls(TABS, PARAM_SPECS, params, DEFAULT_PARAMS, (key, value) => {
     params[key] = value;
-    if (showingGenerated) generator.render(params);   // one 512x512 draw, no debouncing needed
+    requestMatCapRender();
+  });
+  ui.setPresets(PRESETS, (id) => {
+    Object.assign(params, applyPreset(params, PRESETS.find(p => p.id === id)));
+    ui.setControlValues(params);
+    requestMatCapRender();
   });
   ui.onResetParams(() => {
     Object.assign(params, DEFAULT_PARAMS);
     ui.setControlValues(params);
-    if (showingGenerated) generator.render(params);
+    requestMatCapRender();
+  });
+  // dragging the sphere preview turns the picture: sideways = yaw, up and down = pitch
+  ui.onPreviewDrag((dx, dy) => {
+    params.yaw = Math.round(wrapDegrees(params.yaw + dx) * 10) / 10;
+    params.pitch = Math.round(wrapDegrees(params.pitch + dy) * 10) / 10;
+    ui.setControlValues(params);
+    requestMatCapRender();
+  });
+  ui.onSaveMatCap(async () => {
+    try {
+      flushMatCap();
+      const blob = await generator.toPngBlob();
+      const name = uniqueName(sourceName, [...savedMatCaps.values()].map(m => m.name));
+      const record = await savedStore.add(name, blob);
+      addSavedMatCap(record);
+      showSavedMatCaps();
+      const note = savedStore.persistent ? '' : ' This browser does not allow storing it, so it is only kept until you close the page.';
+      ui.status.show(`Saved "${name}" to the MatCap menu.${note}`, { hideAfterMs: savedStore.persistent ? 4000 : 9000 });
+    } catch (error) {
+      ui.status.error(`Could not save the MatCap: ${error.message}`);
+    }
+  });
+  ui.onSavedMatCapDeleted(async (id) => {
+    const matcap = savedMatCaps.get(id);
+    if (!matcap || !window.confirm(`Remove "${matcap.name}" from your saved MatCaps?`)) return;
+    try {
+      await savedStore.remove(id);
+    } catch (error) {
+      ui.status.error(`Could not remove the MatCap: ${error.message}`);
+      return;
+    }
+    savedMatCaps.delete(id);
+    URL.revokeObjectURL(matcap.url);
+    const texture = matcapTextures.get(id);
+    matcapTextures.delete(id);
+    if (id !== currentMatCapId) texture?.destroy();   // the one on screen stays until another is chosen
+    showSavedMatCaps();
+  });
+  ui.onExport(async () => {
+    try {
+      flushMatCap();
+      const blob = await generator.toPngBlob();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `${sourceName}-matcap.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+    } catch (error) {
+      ui.status.error(`Could not export the MatCap: ${error.message}`);
+    }
   });
   ui.onMatCapFile(makeMatCapFrom);
   ui.onUseGenerated(() => {
     if (!generator.hasSource) return;
-    generator.render(params);
     showGenerated();
   });
 
   ui.setMatCaps(MATCAPS);
+  savedStore = await openSavedMatCaps();
+  try {
+    for (const record of await savedStore.list()) addSavedMatCap(record);
+    showSavedMatCaps();
+  } catch (error) {
+    ui.status.error(`Could not read your saved MatCaps: ${error.message}`);
+  }
   ui.onMatCapChosen(chooseMatCap);
   await chooseMatCap(MATCAPS[0].id);   // before the first model, so its status message is the last one shown
 
@@ -218,6 +314,7 @@ async function main() {
 
     if (resizeCanvasToDisplaySize(ui.canvas)) renderer.resize();
     camera.update(dt);
+    flushMatCap();                    // before the model is drawn, so it uses this frame's MatCap
     renderer.render(camera.viewMatrix());
     ui.fps.tick(dt);
 

@@ -62,3 +62,25 @@ test('findTargetNode finds the first handler that can write png / obj', () => {
   assert.equal(findTargetNode([handlerDefs[1]], 'png'), null);
   assert.throws(() => findTargetNode(handlerDefs, 'gif'));
 });
+
+
+test('.json: the generic json format comes before specialised ones (csljson used to win)', () => {
+  const json = [
+    { name: 'pandoc', supportedFormats: [fmt('csljson', 'json', 'application/json', { from: true, to: true })] },
+    { name: 'config', supportedFormats: [fmt('json', 'json', 'application/json', { from: true, to: true })] },
+    { name: 'bson', supportedFormats: [fmt('json', 'json', 'application/json', { from: true, to: true })] },
+    { name: 'nbt', supportedFormats: [fmt('mcfunction', 'json', 'application/json', { from: true })] },
+  ];
+  const found = candidateSourceFormats(json, { name: 'custom-map.json', type: 'application/json' });
+  assert.deepEqual(found.map(c => c.format.format), ['json', 'csljson', 'mcfunction']);
+  assert.equal(found[0].handler.name, 'config');   // of two handlers for the same format, the first one
+});
+
+test('the generic format only breaks ties inside a rank: the extension still beats the MIME type alone', () => {
+  const defs = [
+    { name: 'a', supportedFormats: [fmt('xml', 'xml', 'application/xml', { from: true })] },
+    { name: 'b', supportedFormats: [fmt('svg', 'svg', 'application/xml', { from: true })] },
+  ];
+  const found = candidateSourceFormats(defs, { name: 'x.svg', type: 'application/xml' });
+  assert.equal(found[0].format.format, 'svg');
+});

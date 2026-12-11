@@ -9,7 +9,7 @@ import shaderCode from './matcapGenerate.wgsl?raw';
 import { createPipeline } from '../gpu/pipeline.js';
 import { createUniformBuffer } from '../gpu/buffers.js';
 import { createTextureFromBitmap } from './matcapTexture.js';
-import { DEFAULT_PARAMS, packParams } from './params.js';
+import { DEFAULT_PARAMS, PARAM_FLOATS, packParams } from './params.js';
 
 const FORMAT = 'rgba8unorm';   // not an -srgb format: the whole app stays in one (non-sRGB) colour space
 
@@ -30,22 +30,26 @@ export function createMatCapGenerator(device, size = 512) {
     size: [size, size],
     format: FORMAT,
     mipLevelCount: mipCount,
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    // COPY_SRC: toPngBlob() reads the picture back
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC,
   });
   const outputView = texture.createView({ baseMipLevel: 0, mipLevelCount: 1 });
 
   const pipeline = createPipeline(device, { shader: shaderCode, format: FORMAT, topology: 'triangle-strip' });
-  const uniforms = createUniformBuffer(device, 12);
+  const uniforms = createUniformBuffer(device, PARAM_FLOATS);
   const sampler = device.createSampler({
     magFilter: 'linear',
     minFilter: 'linear',
     mipmapFilter: 'linear',
-    addressModeU: 'clamp-to-edge',
+    // The picture wraps around the sphere, so it must also wrap in the sampler: u repeats (the
+    // seam at the back of the sphere is then filtered like any other place), v stops at the poles.
+    addressModeU: 'repeat',
     addressModeV: 'clamp-to-edge',
   });
 
   let source = null;       // GPUTexture of the image, with mips
   let sourceMips = 1;
+  let sourceAspect = 1;    // height / width of the image, for square pixels when pixelating
   let bindGroup = null;
 
   return {
@@ -60,6 +64,7 @@ export function createMatCapGenerator(device, size = 512) {
       source?.destroy();
       source = next;
       sourceMips = next.mipLevelCount;
+      sourceAspect = next.height / next.width;
       bindGroup = device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
         entries: [
@@ -74,7 +79,7 @@ export function createMatCapGenerator(device, size = 512) {
     // calling this on every slider event is fine.
     render(params = DEFAULT_PARAMS) {
       if (!bindGroup) throw new Error('setSource() must be called before render().');
-      uniforms.set(0, packParams(params, sourceMips));
+      uniforms.set(0, packParams(params, sourceMips, sourceAspect, size));
       uniforms.upload();
 
       const encoder = device.createCommandEncoder();
@@ -93,6 +98,27 @@ export function createMatCapGenerator(device, size = 512) {
       device.queue.submit([encoder.finish()]);
 
       generateMipmap(device, texture);
+    },
+
+    // The MatCap as a PNG (size x size, the picture the renderer looks up). Call render() first.
+    async toPngBlob() {
+      const bytesPerRow = size * 4;
+      if (bytesPerRow % 256 !== 0) throw new Error('The MatCap size must be a multiple of 64 pixels to be read back.');
+      const buffer = device.createBuffer({
+        size: bytesPerRow * size,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      const encoder = device.createCommandEncoder();
+      encoder.copyTextureToBuffer({ texture, mipLevel: 0 }, { buffer, bytesPerRow, rowsPerImage: size }, [size, size]);
+      device.queue.submit([encoder.finish()]);
+      await buffer.mapAsync(GPUMapMode.READ);
+      const pixels = new Uint8ClampedArray(buffer.getMappedRange().slice(0));
+      buffer.unmap();
+      buffer.destroy();
+
+      const canvas = new OffscreenCanvas(size, size);
+      canvas.getContext('2d').putImageData(new ImageData(pixels, size, size), 0, 0);
+      return canvas.convertToBlob({ type: 'image/png' });
     },
   };
 }

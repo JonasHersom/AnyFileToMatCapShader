@@ -13,14 +13,14 @@
 - 3D view, full viewport, first-person camera (WASD + mouse, as in worksheet 11).
 - Built-in models (`public/models/*.obj`) and a built-in sphere. Upload a model: `.obj` directly, other formats through convert → OBJ.
 - Built-in MatCaps (`public/matcaps/*.png`, open-source licensed) shown as clickable thumbnails.
-- Upload any file convert can turn into an image → MatCap. Controls: blur, light direction, Phong sliders (worksheet 4/5).
+- Upload any file convert can turn into an image → MatCap. Controls: turn / tilt / roll, repeats, blur, sharpen, pixelate, colour adjust, light direction, Phong (worksheet 4/5), presets, PNG export.
 - Status line, error messages, preview of the converted image.
 
 **Cut (on purpose)**
 
 - Compute shaders, "lighting analysis", Sobel light detection, the `hybrid` mode. See §5.2 for the simpler replacement.
 - three.js / glTF. OBJ only.
-- Raw-bytes fallback for files convert cannot handle: they just give an error message.
+- Raw-bytes fallback for files convert cannot handle: they just give an error message (except plain text, see §12).
 - Export button, MSAA, auto-rotate, background options, shadows/real lights.
 
 **Stretch (only if time is left):** flat and mirror-ball mapping modes, cover vs. stretch aspect, MatCap PNG export.
@@ -147,65 +147,47 @@ export function createMatCapGenerator(device, size = 512) {
     texture,                     // stable object: the renderer binds it once
     setSource(bitmap) {},        // uploads the image (with mips) and remembers it
     render(params) {},           // redraws `texture` in place + generateMipmap(device, texture)
+    toPngBlob() {},              // the MatCap as a PNG
   };
 }
-// params: { blur, lightAzimuth, lightElevation, kd, ks, shininess, La, Le }   (all numbers)
+// params: see DEFAULT_PARAMS in params.js (turn, repeats, blur, colour, light, material), all numbers
 ```
 
-Because `texture` never changes, moving a slider is just `render(params)`. The renderer's bind group is not touched. One 512² draw is cheap, so no debouncing is needed.
+Because `texture` never changes, changing a value is just `render(params)`. The renderer's bind group is not touched. One 512² draw is cheap, and `main.js` renders at most once per frame.
 
-**Layers (each one is a slider):**
+**Layers (what the controls change), in the order the shader applies them:**
 
-1. **Wrap.** The visible half of a sphere is covered with the *whole* image (longitude −90°…90° → u, latitude −90°…90° → v). Only the front hemisphere is ever visible, so there is no seam and no `atan2` discontinuity.
-2. **Smooth.** `textureSampleLevel` on the source's mip chain, with `lod = blur * (mipCount - 1)`. This is free blur and needs no extra pass.
-3. **Light.** Phong with the worksheet sliders: `La`, `kd`, `ks`, `shininess`, `Le`. This is the important layer: a plain wrapped image has colour but no sense of form (e.g. a mostly white PDF page). The lighting gives the MatCap its shape.
-4. **Edge.** Pixels outside the disc use the rim normal, so the texture is extended radially. Linear filtering at the silhouette then never blends in black.
+1. **Turn.** The view-space normal `n` is moved into the picture's own frame with a 3×3 rotation (yaw, pitch, roll; `params.js` builds the inverse and the shader multiplies by its three rows). The light is *not* turned, only the picture.
+2. **Wrap.** Longitude / latitude of the turned normal give `u`, `v` over the **whole** sphere (360° × 180°). `tilesX` / `tilesY` repeat the picture around it, scaled around the centre so the middle of a repeat faces the viewer. The default is `tilesX = 2`: the whole picture on the front half and a copy on the back, which looks like the old "whole image on the front" and still shows the picture when turned. `tilesX = 1` is one wrap around the sphere. The sampler repeats in `u` (the seam at the back is filtered like anywhere else) and clamps in `v`; with `tilesY > 1` the shader uses `fract(v)`.
+3. **Pixelate.** `uv` is snapped to square pixels of the source (`aspect = height / width`).
+4. **Smooth.** `textureSampleLevel` on the source's mip chain. The level is chosen automatically from how many texels one MatCap pixel covers (measured from the `uv` of the two neighbouring pixels, seam-safe), so large images do not sparkle and the poles come out smooth, plus the user's blur (`blur * (mipCount - 1)`). From level 1 up a 3×3 tent filter hides the diamond pattern of a plain bilinear read of a tiny mip.
+5. **Sharpen.** Unsharp mask: `s + k * (s - tap(lod + 2))`.
+6. **Colour.** Hue (rotation around the grey axis), saturation, contrast, brightness, on the picture before it is lit.
+7. **Light.** Phong: `La`, `kd`, `ks`, `shininess`, `Le`. This is the important layer: a plain wrapped image has colour but no sense of form (e.g. a mostly white PDF page). The lighting gives the MatCap its shape.
+8. **Edge.** Pixels outside the disc use the rim normal, so the texture is extended radially. Linear filtering at the silhouette then never blends in black.
+
+`generator.toPngBlob()` reads the 512² texture back (`COPY_SRC`, 2048 bytes per row, which satisfies WebGPU's 256-byte alignment) for the PNG export.
+
+The panel shows the **generated sphere**, not the source image: `matcapPreview.js` draws `generator.texture` as a round picture into a second canvas (own WebGPU context, same device). `main.js` only marks the MatCap dirty on every change; the frame loop renders it once and redraws the preview.
 
 ```wgsl
-// matcapGenerate.wgsl
-struct Params {
-  light: vec4f,                       // xyz: direction towards the light, view space
+// matcapGenerate.wgsl (the real file is the reference, this is the shape)
+struct Params {                         // 128 bytes -> createUniformBuffer(device, 32), packed by params.js
+  light: vec4f,                         // xyz: direction towards the light, view space
+  rot0: vec4f, rot1: vec4f, rot2: vec4f,// rows of the view -> picture rotation
   kd: f32, ks: f32, shininess: f32, La: f32,
-  Le: f32, lod: f32, pad0: f32, pad1: f32,
-}                                      // 48 bytes -> createUniformBuffer(device, 12)
+  Le: f32, lod: f32, sharpen: f32, pixelCells: f32,
+  brightness: f32, contrast: f32, saturation: f32, hue: f32,
+  tilesX: f32, tilesY: f32, aspect: f32, pixelSize: f32,
+}
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var src: texture_2d<f32>;
-@group(0) @binding(2) var samp: sampler;      // linear, mipmapFilter linear, clamp-to-edge
-
-struct VSOut { @builtin(position) pos: vec4f, @location(0) xy: vec2f }
-
-@vertex fn main_vs(@builtin(vertex_index) i: u32) -> VSOut {
-  let c = array<vec2f, 4>(vec2f(-1, -1), vec2f(1, -1), vec2f(-1, 1), vec2f(1, 1));  // triangle-strip, like genmipmap.js
-  var o: VSOut;
-  o.pos = vec4f(c[i], 0.0, 1.0);
-  o.xy = c[i];                          // y points up
-  return o;
-}
-
-const PI = 3.14159265;
-
-@fragment fn main_fs(in: VSOut) -> @location(0) vec4f {
-  var xy = in.xy;
-  let r2 = dot(xy, xy);
-  if (r2 > 1.0) { xy = xy / sqrt(r2); }                         // edge extension
-  let n = vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));         // sphere normal, +z towards the viewer
-
-  let lon = atan2(n.x, n.z);                                    // -pi/2 .. pi/2 on the front
-  let lat = asin(clamp(n.y, -1.0, 1.0));
-  let uv  = vec2f(lon / PI + 0.5, 0.5 - lat / PI);              // v = 0 is the top row
-  let s   = textureSampleLevel(src, samp, uv, p.lod);
-  let albedo = mix(vec3f(1.0), s.rgb, s.a);                     // transparent pixels (svg, png) -> white, not black
-
-  let l = normalize(p.light.xyz);
-  let h = normalize(l + vec3f(0.0, 0.0, 1.0));                  // the eye is at +z in view space
-  let diffuse  = max(dot(n, l), 0.0);
-  let specular = pow(max(dot(n, h), 0.0), p.shininess);
-  let color = (albedo * (p.La + p.kd * diffuse) + vec3f(p.ks * specular)) * p.Le;
-  return vec4f(clamp(color, vec3f(0.0), vec3f(1.0)), 1.0);
-}
+@group(0) @binding(2) var samp: sampler;      // linear, mipmapFilter linear, REPEAT in u, clamp-to-edge in v
+// main_vs: full-screen triangle strip, xy = -1..1 (y up), like genmipmap.js
+// main_fs: sphereNormal -> pictureUV -> footprint (lod) -> pixelate -> tap -> colour -> Phong
 ```
 
-Known look: with the poles on the y axis, the top and bottom rows of the image pinch to a point at the top and bottom of the disc. That is expected for a lat-long wrap.
+Known look: the top and bottom rows of the image pinch to a point at the poles of the picture sphere (top and bottom of the disc by default, anywhere once tilted). That is expected for a lat-long wrap.
 
 Colour space: everything stays non-sRGB (`rgba8unorm` textures, helper canvas format, `colorSpaceConversion: 'none'`). That is consistent with the worksheets. Don't mix in `-srgb` formats or the image will come out brighter.
 
@@ -293,15 +275,19 @@ export function createCamera(canvas) {
 
 ### 5.6 UI (`panel.js`) and `main.js`
 
-A collapsible panel (`<details>`) on the left over the canvas. Sliders come from `createControls` in the helpers (it exists but is **not exported**; see §6).
+A collapsible panel (`<details>`) over the canvas. The controls are built by `panel.js` from `PARAM_SPECS` / `TABS` in `params.js` (the helpers' `createControls` is not exported, see §6).
 
 ```
 Model     [ select: Sphere, Bunny, … ]   [Upload model…]
 MatCap    [ thumbnail grid of defaults ] [Upload file…]
+          "Your MatCaps": thumbnails of the saved ones, each with a × (only when there are any)
           status: "Converting… / Generating… / Ready / Error: …"
-          <img> preview of the converted image
+          small <img> of the converted image
 Generated MatCap only:
-          Blur · Light azimuth · Light elevation · kd · ks · shininess · La · Le
+          round preview of the generated sphere (drag = turn it) · preset chips
+          tabs Image | Color | Light | Material, each row = label · number field · slider
+          [Reset all] [Export PNG]
+          [Save to the MatCap menu]
           [Reset camera]    hint: "click the canvas, then WASD + mouse, Esc to release"
 ```
 
@@ -374,7 +360,6 @@ Which files are accepted = whatever convert can turn into the target format. If 
 - `public/models/*.obj` only. Listed in `src/models.js` (name + relative URL, no leading `/`).
 - The sphere is built in code (`generateSphereWithNormals(5)`). It's the best MatCap check: a sphere shows the MatCap itself.
 - Credit the source and licence of every model/MatCap in `CREDITS.md`.
-- Choose curved models (bunny, Suzanne, teapot, torus knot). A plane gives one flat colour with a MatCap; a cube shows three.
 - Uploaded models: `.obj` directly; anything else through convert → OBJ. Size cap for uploads.
 
 ---
@@ -424,7 +409,7 @@ Which files are accepted = whatever convert can turn into the target format. If 
 Not decided explicitly yet; change them here if you disagree.
 
 - MatCap generation is **render passes**, not compute shaders.
-- Mapping = whole image on the front hemisphere, **stretched** to the image's own aspect.
+- Mapping = the image wraps the whole sphere, repeated twice around it by default (so the whole image is on the front, as before), **stretched** to the image's own aspect.
 - Smooth normals are **always** recomputed for OBJ models.
 - Two explicit upload buttons (MatCap source / model); drag-and-drop onto the canvas is a MatCap upload.
 - No web worker unless the spike shows the page freezing.
@@ -454,12 +439,22 @@ What was built, and where it differs from the plan above. Everything marked "rea
 
 **Other deviations.**
 
-- `matcapGenerate.wgsl` clamps `n.z` in `atan2` (`atan2(0, 0)` is undefined at the poles of the rim).
+- `matcapGenerate.wgsl` skips `atan2` when `x` and `z` are both ~0 (undefined at the poles of the picture sphere).
 - The generator flattens the image on white *before* building the mip chain (a canvas draw), so transparent areas do not darken the blur; the shader's `mix(white, rgb, a)` stays as a second safety.
-- The generated MatCap is a separate state: choosing a built-in thumbnail hides the sliders and shows "Use my generated MatCap" to come back without converting again.
+- The generated MatCap is a separate state: choosing a built-in thumbnail hides the controls and shows "Use my generated MatCap" to come back without converting again.
 - A drop anywhere on the page is a MatCap upload (models have their own button).
 - Converting a file stops when a newer file, a thumbnail, or another model is chosen (`AbortController` + job ids).
-- Cut as planned: export button, MatCap method / resolution / contrast options, MSAA, auto-rotate, background options.
+- Cut as planned: MatCap resolution option, MSAA, auto-rotate, background options. (The export button and the colour / blur controls were added later, see below.)
 - **The iframe loads `convert/index.html`, not `convert/`.** The Vite dev server only serves files of `public/` by their full name; for the folder url it falls back to our own `index.html`, which would load this app inside itself. The adapter also recognises that case (a `#canvas` in the iframe) and fails with a message instead of waiting for the timeout.
 - **`build:convert` and the outer git repo.** Convert patches its downloaded sources with `git apply --directory=built/<name>`, run in `src/convert/`. Inside our repo `git apply` silently skips those patches (exit code 0), and convert's vite build then fails with `"SimpleTTS" is not exported …` / `"Decrypter" is not exported …`. `scripts/build-convert.mjs` sets `GIT_CEILING_DIRECTORIES` so git does not see our repo, assembles with `--force` the first time (convert's hash only covers inputs, so unpatched output looks up to date), and checks that the patches went in. Found by running it on Windows, reproduced with plain git.
 - Tests: `npm test` covers the parameter packing, format matching, the adapter, the iframe loader (with fakes) and the input pipeline. The shaders, the iframe against the real convert, and the UI were not run.
+
+**Later changes.**
+
+- **Controls.** The three-slider panel became the tabbed editor of §5.2 / §5.6 (`params.js` holds the parameters, the ranges, the presets and the rotation maths; a preset never moves the sphere). Four tabs instead of three: colour adjust has its own *Color* tab.
+- **JSON (and other formats that share an extension).** `.json` matches about eight formats in convert's list. `candidateSourceFormats` used to keep the first handler's, which is pandoc's `csljson` (a bibliography format), so any ordinary JSON failed with `key "items" not found`. Inside one rank (extension + MIME, extension, MIME) the generic format, the one named like the extension, now comes first.
+- **Convert's search never gives up.** `tryConvertByTraversing` loops `for (;;)` over the found paths and takes the next one after every failure. We cannot edit convert, so the adapter wraps the iframe's `console.error`, counts convert's `Conversion path failed` lines over all formats tried, and aborts the search (its own `AbortSignal`, linked to the caller's) after 5. A 2 minute timeout covers searches that loop without logging. The result is a `ConversionGaveUpError` with "Something went wrong … Try a different file". `conversionLimits` in `convertAdapter.js` holds both numbers.
+- **Text fallback.** If conversion fails or gives up and the file is plain UTF-8 text (no NULs, hardly any control characters, up to 8 MB; only the first 256 KB is drawn; `.json` is indented), `textToImage.js` draws it onto a white 1024² page and that is used as the image. The status line says so.
+- **Tests.** `npm test` now also covers the rotation maths and packing, presets, the failure cap, the candidate ranking and the text fallback. The shader was additionally run on a real WebGPU implementation (Dawn on a software Vulkan driver, outside the repo) with a test image to check orientation, repeats, poles, blur, sharpen, pixelate, colour and light, and the PNG read-back. The browser UI was checked in jsdom against the real `index.html`. Not run: the real converter, a real GPU, the preview canvas and the browser build in an actual browser.
+- **Saved MatCaps.** "Save to the MatCap menu" stores the finished 512² PNG (`generator.toPngBlob()`) in IndexedDB (`savedMatCaps.js`: database `anyfile-to-matcap`, store `saved-matcaps`, records `{ id, name, created, blob }`) and adds it to the picker. A saved MatCap is used exactly like a built-in one (`loadMatCapTextureFromBlob`, no generator, no settings), so it does not bring back the source file or the sliders. The name comes from the file (`Report`, `Report 2`, …). The store works against a tiny backend interface and falls back to memory when IndexedDB is not available (the status line then says it only lasts until the page is closed). Removing asks for confirmation.
+- **Export and re-import are not the same thing.** The exported PNG is the lit sphere; dropping it as a file goes through the generator again and wraps it around a new sphere. This is by design (a dropped image is always a *source*), and it is why saving to the menu exists. A "use this image as a MatCap as it is" option for dropped files was not added.

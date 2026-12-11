@@ -22,8 +22,12 @@ export function fileExtension(name) {
 const idOf = (format) => `${format.mime}(${format.format})`;
 
 // The formats `file` could be, best match first: same extension and MIME type, then the same
-// extension, then the same MIME type. One entry per format (the first handler that reads it wins,
-// that is convert's own priority). `file` is anything with a name and an optional MIME type.
+// extension, then the same MIME type. Within one rank the GENERIC format comes first, the one
+// that is named like the extension (`json` for .json) before specialised ones that merely share
+// the extension and MIME type (`csljson`, a citation list that pandoc reads, is also
+// application/json and used to win just because pandoc comes first in convert's list).
+// One entry per format (the first handler that reads it wins, that is convert's own priority).
+// `file` is anything with a name and an optional MIME type.
 export function candidateSourceFormats(handlerDefs, file) {
   const extension = fileExtension(file.name);
   const mime = (file.type ?? '').toLowerCase();
@@ -37,12 +41,13 @@ export function candidateSourceFormats(handlerDefs, file) {
       const sameMime = useMime && format.mime === mime;
       const rank = sameExtension && sameMime ? 0 : sameExtension ? 1 : sameMime ? 2 : -1;
       if (rank < 0) continue;
+      const generic = extension !== '' && format.format?.toLowerCase() === extension ? 0 : 1;
       const id = idOf(format);
-      if (!found.has(id)) found.set(id, { rank, node: { handler, format } });
+      if (!found.has(id)) found.set(id, { rank, generic, node: { handler, format } });
     }
   }
   return [...found.values()]
-    .sort((a, b) => a.rank - b.rank)   // Array.prototype.sort is stable: handler order is kept within a rank
+    .sort((a, b) => a.rank - b.rank || a.generic - b.generic)   // stable: handler order is kept otherwise
     .slice(0, MAX_CANDIDATES)
     .map(entry => entry.node);
 }

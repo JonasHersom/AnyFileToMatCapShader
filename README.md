@@ -7,9 +7,10 @@ A MatCap ("material capture") is a picture of a lit sphere. The shader looks up 
 ## Using it
 
 - **Pick a MatCap** from the thumbnails (clay, chrome, glossy red, jade, pearl, toon, and a normals debug one).
-- **Make your own:** drop any file on the page (or click the drop zone). The file becomes an image, the image is wrapped around a sphere and lit, and that sphere is the MatCap. Sliders change the blur, the light direction and the Phong terms live.
+- **Make your own:** drop any file on the page (or click the drop zone). The file becomes an image, the image is wrapped around a sphere and lit, and that sphere is the MatCap. The panel shows the sphere itself (not the flat image): **drag it to turn it**, or use the tabs **Image** (turn, tilt, roll, repeats, blur, sharpen, pixelate), **Color** (brightness, contrast, saturation, hue), **Light** and **Material** (Phong). Every value has a slider and a number field, double-clicking a label resets it, presets give a quick start, **Export PNG** downloads the MatCap, and **Save to the MatCap menu** keeps it in the picker (under "Your MatCaps", with a × to remove it) so you can come back to it later. Saved MatCaps stay in this browser (IndexedDB).
+  - An exported PNG is the finished sphere, not the original file: dropping it back in as a file wraps it around a new sphere, so it will not look the same. To keep a MatCap you are happy with, save it to the menu instead (it is used as it is, like the built-in ones).
   - Images (PNG, JPG, WebP, GIF, BMP, AVIF) are used directly.
-  - Everything else (SVG, PDF, documents, video, …) is converted to an image first by [p2r3/convert](https://github.com/p2r3/convert), in your browser.
+  - Everything else (SVG, PDF, documents, video, …) is converted to an image first by [p2r3/convert](https://github.com/p2r3/convert), in your browser. If convert cannot do it after 5 failed routes (or 2 minutes) it stops with a message. Plain-text files (JSON, CSV, code, …) it cannot handle are drawn as a page of text instead.
 - **Pick a model** from the list, or upload one. `.obj` opens directly; STL, PLY, GLB, … are converted to OBJ first. Smooth normals are always recomputed.
 - **Fly around:** click the canvas, mouse to look, `W A S D` to move, `Space` / `Shift` up / down, `Esc` to release. "Reset camera" in the panel. (Flying needs a mouse and keyboard; the panel works on a phone.)
 
@@ -62,7 +63,7 @@ See [architecture.md](architecture.md) (the design, and §12 for what was built 
 | Folder | What |
 |---|---|
 | `src/imageSource/` | file → image (`toImage.js`), file → OBJ text (`toObj.js`), the only code that talks to convert (`convertAdapter.js`) |
-| `src/matcap/` | image → MatCap texture (`generateMatCap.js`, `matcapGenerate.wgsl`), loading the built-in ones |
+| `src/matcap/` | image → MatCap texture (`generateMatCap.js`, `matcapGenerate.wgsl`, the parameters and presets in `params.js`), the round preview (`matcapPreview.js`), the saved ones (`savedMatCaps.js`), loading the built-in ones |
 | `src/renderer/` | model + MatCap → canvas (`matcap.wgsl`) |
 | `src/model/`, `src/camera/`, `src/input/` | OBJ loading, smooth normals, fly camera |
 | `src/ui/`, `src/main.js` | the panel, and the wiring |

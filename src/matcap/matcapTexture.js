@@ -36,18 +36,28 @@ export function createTextureFromBitmap(device, source) {
 
 export const createMatCapTexture = createTextureFromBitmap;
 
-export async function loadMatCapTexture(device, url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Could not download ${url} (${response.status}).`);
+// A MatCap from an image file the app already has (a saved MatCap).
+export async function loadMatCapTextureFromBlob(device, blob) {
   let bitmap;
   try {
-    bitmap = await decodeImage(await response.blob());
+    bitmap = await decodeImage(blob);
   } catch (error) {
-    throw new Error(`${url} is not an image the browser can read.`);
+    throw new Error('The saved image is not an image the browser can read.');
   }
   try {
     return createMatCapTexture(device, bitmap);
   } finally {
     bitmap.close();
+  }
+}
+
+export async function loadMatCapTexture(device, url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not download ${url} (${response.status}).`);
+  const blob = await response.blob();
+  try {
+    return await loadMatCapTextureFromBlob(device, blob);
+  } catch (error) {
+    throw new Error(`${url} is not an image the browser can read.`);
   }
 }

@@ -7,6 +7,14 @@
 
 ## Models (`public/models/*.obj`)
 
-beaver.obj: Sally's w05p2 solution
-platypus.obj: Jonas' w05p2 solution
-teapot.obj,mtl: Newell teapot, sourced from 02561 content w08.
+- beaver.obj: SallyWinter's w05p2 solution
+- platypus.obj: JonasHersom's w05p2 solution
+- teapot.obj,mtl: Newell teapot, sourced from 02561 content w08.
+- armadillo.obj: Stanford Armadillo, sourced from ([Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/)). Converted from .ply to .obj with p2r3/convert 
+- bunny.obj: Stanford Bunny, sourced from ([Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/)). Converted from .ply to .obj with p2r3/convert
+- dragon.obj: Stanford Dragon, sourced from ([Stanford 3D Scanning Repository](https://graphics.stanford.edu/data/3Dscanrep/)). Converted from .ply to .obj with p2r3/convert
+
+## MatCaps (`public/matcaps/*.png`)
+
+- chrome, clay, glossy-red, jade, normals, pearl, toon: Generated with - `tools/generate_matcaps.py` which was built with claude.ai
+- custom-matcap1..* Created with this tool.

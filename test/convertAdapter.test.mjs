@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createConvertAdapter } from '../src/imageSource/convertAdapter.js';
+import { createConvertAdapter, conversionLimits } from '../src/imageSource/convertAdapter.js';
 
 const fmt = (format, extension, mime, flags) => ({ format, extension, mime, internal: format, name: format, category: 'x', from: false, to: false, ...flags });
 const handlerDefs = [
@@ -32,7 +32,7 @@ test('converts a file: finds the formats, passes the bytes and returns a copy of
   assert.equal(call.files.length, 1);
   assert.equal(call.files[0].name, 'doc.pdf');
   assert.deepEqual([...call.files[0].bytes], [1, 2, 3, 4]);
-  assert.equal(call.options, undefined);   // no signal, no options
+  assert.ok(call.options.abort instanceof AbortSignal);   // the adapter's own signal, so it can stop the search
   assert.deepEqual(statuses, ['Loading the converter…', 'Converting doc.pdf…']);
 });
 
@@ -45,7 +45,15 @@ test('the abort signal is passed on to convert', async () => {
   });
   const { convertFile } = createConvertAdapter({ loadWindow: async () => win });
   await convertFile(file('a.pdf'), 'png', { signal: controller.signal });
-  assert.equal(seen.abort, controller.signal);
+  assert.equal(seen.abort.aborted, false);
+  const second = new AbortController();
+  const win2 = fakeWindow(async (_f, _a, _b, options) => {
+    second.abort(new DOMException('stop', 'AbortError'));
+    assert.equal(options.abort.aborted, true);      // aborting the caller's signal reaches convert
+    options.abort.throwIfAborted();
+  });
+  const adapter2 = createConvertAdapter({ loadWindow: async () => win2 });
+  await assert.rejects(adapter2.convertFile(file('a.pdf'), 'png', { signal: second.signal }), { name: 'AbortError' });
 });
 
 test('every try gets its own copy of the bytes (convert empties the buffer it is given)', async () => {
@@ -122,4 +130,90 @@ test('an aborted job stops and says so (AbortError), also before it starts', asy
 
   const already = new AbortController(); already.abort();
   await assert.rejects(convertFile(file('a.pdf'), 'png', { signal: already.signal }), { name: 'AbortError' });
+});
+
+
+// convert logs every failed route with console.error and then simply takes the next route
+function endlessSearch({ failEvery = 1, failedLog = '[pandoc] Conversion path failed: x' } = {}) {
+  const logged = [];
+  const converterConsole = { error: (...args) => logged.push(args.join(' ')) };
+  let routes = 0;
+  const win = {
+    handlerDefs, Uint8Array, console: converterConsole,
+    async tryConvertByTraversing(_files, _from, _to, { abort }) {
+      for (;;) {                                  // like convert's `for (;;)` over the found paths
+        abort.throwIfAborted();
+        routes++;
+        if (routes % failEvery === 0) converterConsole.error(failedLog);
+        await new Promise(r => setTimeout(r, 1));
+      }
+    },
+  };
+  return { win, logged, routes: () => routes, converterConsole };
+}
+
+test('an endless search is stopped after the 5th failed route, with a message that says what to do', async () => {
+  const { win, logged, routes, converterConsole } = endlessSearch();
+  const original = converterConsole.error;
+  const { convertFile } = createConvertAdapter({ loadWindow: async () => win });
+  await assert.rejects(convertFile(file('a.pdf'), 'png'), (error) => {
+    assert.equal(error.name, 'ConversionGaveUpError');
+    assert.match(error.message, /Something went wrong/);
+    assert.match(error.message, /Try a different file/);
+    return true;
+  });
+  assert.equal(conversionLimits.maxPathFailures, 5);
+  assert.equal(routes(), 5);
+  assert.equal(logged.length, 5);                // the original logging still happens
+  assert.equal(converterConsole.error, original); // and the console is put back
+});
+
+test('the failures are counted over all the formats that are tried, not per format', async () => {
+  const twoFormats = [
+    { name: 'a', supportedFormats: [fmt('pdf', 'pdf', 'application/pdf', { from: true }), fmt('pdf2', 'pdf', 'application/x-pdf', { from: true })] },
+    handlerDefs[1],
+  ];
+  const converterConsole = { error() {} };
+  let tries = 0;
+  const win = { handlerDefs: twoFormats, Uint8Array, console: converterConsole, async tryConvertByTraversing(_f, _from, _to, { abort }) {
+    tries++;
+    for (let i = 0; i < 3; i++) converterConsole.error('[x] Conversion path failed: y');   // 3 failures, then it gives up by itself
+    abort.throwIfAborted();
+    return null;
+  } };
+  const { convertFile } = createConvertAdapter({ loadWindow: async () => win });
+  await assert.rejects(convertFile(file('a.pdf'), 'png'), { name: 'ConversionGaveUpError' });
+  assert.equal(tries, 2);                          // 3 + 2 failures: the second format was stopped
+});
+
+test('other console.error output is not counted', async () => {
+  const converterConsole = { error() {} };
+  const win = { handlerDefs, Uint8Array, console: converterConsole, async tryConvertByTraversing() {
+    for (let i = 0; i < 20; i++) converterConsole.error('[pandoc] Pandoc Error: something');
+    return { files: [{ name: 'a.png', bytes: new Uint8Array([1]) }] };
+  } };
+  const { convertFile } = createConvertAdapter({ loadWindow: async () => win });
+  const result = await convertFile(file('a.pdf'), 'png');
+  assert.deepEqual([...result.bytes], [1]);
+});
+
+test('a search that loops without logging failures is stopped by the time limit', async () => {
+  const saved = conversionLimits.timeoutMs;
+  conversionLimits.timeoutMs = 30;
+  try {
+    const { win } = endlessSearch({ failEvery: 1e9 });
+    const { convertFile } = createConvertAdapter({ loadWindow: async () => win });
+    await assert.rejects(convertFile(file('a.pdf'), 'png'), /took too long\. Try a different file/);
+  } finally {
+    conversionLimits.timeoutMs = saved;
+  }
+});
+
+test('the user aborting is still an AbortError, not a "gave up"', async () => {
+  const controller = new AbortController();
+  const { win } = endlessSearch({ failEvery: 1e9 });
+  const { convertFile } = createConvertAdapter({ loadWindow: async () => win });
+  const job = convertFile(file('a.pdf'), 'png', { signal: controller.signal });
+  setTimeout(() => controller.abort(), 10);
+  await assert.rejects(job, { name: 'AbortError' });
 });

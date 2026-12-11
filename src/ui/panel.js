@@ -1,5 +1,6 @@
 // Responsibility: the DOM. Finds the elements of index.html and turns them into a small API
-// (status line, fps counter, model list and upload, MatCap picker, file drop, sliders, preview).
+// (status line, fps counter, model list and upload, MatCap picker, file drop, the tabs with
+// sliders and number fields, the sphere preview that can be dragged).
 // It knows nothing about WebGPU, conversion or parameters: it reports what the user did through
 // callbacks, and main.js decides what happens.
 
@@ -20,12 +21,19 @@ export function createUi() {
   const uploadButton = byId('model-upload-btn');
   const modelFileInput = byId('model-file-input');
   const matcapGrid = byId('matcap-grid');
+  const savedSection = byId('saved-matcaps');
+  const savedGrid = byId('saved-matcap-grid');
   const useGeneratedButton = byId('use-generated-btn');
   const dropZone = byId('drop-zone');
   const fileInput = byId('file-input');
   const preview = byId('source-preview');
   const generatedControls = byId('generated-controls');
-  const sliders = byId('matcap-sliders');
+  const previewCanvas = byId('matcap-preview');
+  const presetRow = byId('preset-row');
+  const tabList = byId('matcap-tabs');
+  const tabPanels = byId('matcap-tab-panels');
+  const exportButton = byId('export-btn');
+  const saveButton = byId('save-matcap-btn');
   const resetParamsButton = byId('reset-params-btn');
   const resetCameraButton = byId('reset-camera-btn');
 
@@ -60,12 +68,20 @@ export function createUi() {
     },
   };
 
-  // ---- MatCap picker: a grid of round thumbnails ----
+  // ---- MatCap picker: round thumbnails, the built-in ones and the ones the user saved ----
   let matcapChosenCallback = () => {};
-  matcapGrid.addEventListener('click', (event) => {
-    const button = event.target.closest('button[data-id]');
-    if (button) matcapChosenCallback(button.dataset.id);
-  });
+  let savedDeletedCallback = () => {};
+  let saveCallback = () => {};
+  for (const grid of [matcapGrid, savedGrid]) {
+    grid.addEventListener('click', (event) => {
+      const remove = event.target.closest('button[data-delete-id]');
+      if (remove) { savedDeletedCallback(remove.dataset.deleteId); return; }
+      const button = event.target.closest('button[data-id]');
+      if (button) matcapChosenCallback(button.dataset.id);
+    });
+  }
+  saveButton.addEventListener('click', () => saveCallback());
+  const thumbnails = () => [...matcapGrid.querySelectorAll('.matcap-thumb'), ...savedGrid.querySelectorAll('.matcap-thumb')];
 
   let useGeneratedCallback = () => {};
   useGeneratedButton.addEventListener('click', () => useGeneratedCallback());
@@ -117,13 +133,121 @@ export function createUi() {
     if (file) matcapFileCallback(file);
   });
 
-  // ---- sliders of the generated MatCap ----
+  // ---- the controls of the generated MatCap ----
   const decimals = (step) => (step >= 1 ? 0 : Math.min(3, Math.ceil(-Math.log10(step))));
-  const sliderInputs = new Map();   // key -> { input, output, decimals }
+  const controlInputs = new Map();   // key -> { slider, number, digits }
   let resetParamsCallback = () => {};
   let resetCameraCallback = () => {};
+  let exportCallback = () => {};
   resetParamsButton.addEventListener('click', () => resetParamsCallback());
   resetCameraButton.addEventListener('click', () => resetCameraCallback());
+  exportButton.addEventListener('click', () => exportCallback());
+
+  // Dragging the sphere preview turns the sphere: the picture follows the pointer. The callback
+  // gets the movement in degrees (what the surface under the pointer moved by).
+  let dragCallback = () => {};
+  let dragFrom = null;
+  previewCanvas.addEventListener('pointerdown', (event) => {
+    dragFrom = { x: event.clientX, y: event.clientY };
+    previewCanvas.setPointerCapture(event.pointerId);
+    previewCanvas.classList.add('is-dragging');
+  });
+  previewCanvas.addEventListener('pointermove', (event) => {
+    if (!dragFrom) return;
+    const radius = previewCanvas.getBoundingClientRect().width / 2;
+    const toDegrees = 180 / Math.PI / radius;   // 1 radius of movement = 1 radian of turning
+    dragCallback((event.clientX - dragFrom.x) * toDegrees, (event.clientY - dragFrom.y) * toDegrees);
+    dragFrom = { x: event.clientX, y: event.clientY };
+  });
+  const endDrag = () => { dragFrom = null; previewCanvas.classList.remove('is-dragging'); };
+  previewCanvas.addEventListener('pointerup', endDrag);
+  previewCanvas.addEventListener('pointercancel', endDrag);
+
+  function createThumbnail({ id, name, url }) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'matcap-thumb';
+    button.dataset.id = id;
+    button.title = name;
+    button.setAttribute('aria-label', name);
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = '';
+    image.draggable = false;
+    button.append(image);
+    return button;
+  }
+
+  function createControlRow({ key, label, min, max, step }, values, defaults, onChange) {
+    const digits = decimals(step);
+    const row = document.createElement('div');
+    row.className = 'control-row';
+
+    const head = document.createElement('div');
+    head.className = 'control-head';
+    const name = document.createElement('label');
+    name.textContent = label;
+    name.title = 'Double-click to reset this value';
+    const number = document.createElement('input');
+    Object.assign(number, { type: 'number', min, max, step, className: 'control-number' });
+    number.setAttribute('aria-label', label);
+    head.append(name, number);
+
+    const slider = document.createElement('input');
+    Object.assign(slider, { type: 'range', min, max, step });
+    slider.setAttribute('aria-label', `${label} slider`);
+
+    const show = (value) => {
+      slider.value = value;
+      number.value = Number(value).toFixed(digits);
+    };
+    const commit = (value) => {
+      const clamped = Math.min(Math.max(value, min), max);
+      show(clamped);
+      onChange(key, clamped);
+    };
+    slider.addEventListener('input', () => commit(Number(slider.value)));
+    number.addEventListener('input', () => {
+      const value = number.valueAsNumber;
+      if (Number.isFinite(value)) {   // "" and "-" are on the way to a number
+        slider.value = Math.min(Math.max(value, min), max);
+        onChange(key, Math.min(Math.max(value, min), max));
+      }
+    });
+    number.addEventListener('change', () => {   // leaving the field: show what was really used
+      const value = number.valueAsNumber;
+      commit(Number.isFinite(value) ? value : Number(slider.value));
+    });
+    name.addEventListener('dblclick', () => commit(defaults[key]));
+
+    show(values[key]);
+    controlInputs.set(key, { show });
+    row.append(head, slider);
+    return row;
+  }
+
+  function selectTab(id) {
+    for (const button of tabList.children) {
+      const selected = button.dataset.tab === id;
+      button.classList.toggle('is-selected', selected);
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    }
+    for (const panel of tabPanels.children) panel.hidden = panel.dataset.tab !== id;
+  }
+
+  tabList.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-tab]');
+    if (button) selectTab(button.dataset.tab);
+  });
+  tabList.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    const buttons = [...tabList.children];
+    const current = buttons.findIndex(b => b.getAttribute('aria-selected') === 'true');
+    const next = buttons[(current + (event.key === 'ArrowRight' ? 1 : buttons.length - 1)) % buttons.length];
+    selectTab(next.dataset.tab);
+    next.focus();
+  });
 
   return {
     canvas,
@@ -164,25 +288,32 @@ export function createUi() {
 
     // ---- built-in MatCaps: matcaps is [{ id, name, url }] ----
     setMatCaps(matcaps) {
-      matcapGrid.replaceChildren(...matcaps.map(({ id, name, url }) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'matcap-thumb';
-        button.dataset.id = id;
-        button.title = name;
-        button.setAttribute('aria-label', name);
-        const image = document.createElement('img');
-        image.src = url;
-        image.alt = '';
-        image.draggable = false;
-        button.append(image);
-        return button;
-      }));
+      matcapGrid.replaceChildren(...matcaps.map(createThumbnail));
     },
+
+    // ---- the MatCaps the user saved: [{ id, name, url }]. Hidden while there are none. ----
+    setSavedMatCaps(matcaps) {
+      savedGrid.replaceChildren(...matcaps.map((matcap) => {
+        const item = document.createElement('div');
+        item.className = 'saved-item';
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'saved-delete';
+        remove.dataset.deleteId = matcap.id;
+        remove.textContent = '×';
+        remove.title = `Remove "${matcap.name}" from the menu`;
+        remove.setAttribute('aria-label', remove.title);
+        item.append(createThumbnail(matcap), remove);
+        return item;
+      }));
+      savedSection.hidden = matcaps.length === 0;
+    },
+    onSaveMatCap(callback) { saveCallback = callback; },
+    onSavedMatCapDeleted(callback) { savedDeletedCallback = callback; },
 
     // id = null: none of them is selected (the generated MatCap is on screen)
     selectMatCap(id) {
-      for (const button of matcapGrid.children) {
+      for (const button of thumbnails()) {
         const selected = button.dataset.id === id;
         button.classList.toggle('is-selected', selected);
         button.setAttribute('aria-pressed', String(selected));
@@ -212,41 +343,50 @@ export function createUi() {
     showUseGenerated(visible) { useGeneratedButton.hidden = !visible; },
     onUseGenerated(callback) { useGeneratedCallback = callback; },
 
-    // specs: [{ key, label, min, max, step }], values: { [key]: number }, onChange(key, number)
-    setControls(specs, values, onChange) {
-      sliderInputs.clear();
-      sliders.replaceChildren(...specs.map(({ key, label, min, max, step }) => {
-        const row = document.createElement('div');
-        row.className = 'control-row';
-        const wrapper = document.createElement('label');
-        const head = document.createElement('span');
-        head.className = 'control-head';
-        const name = document.createElement('span');
-        name.textContent = label;
-        const output = document.createElement('output');
-        head.append(name, output);
-        const input = document.createElement('input');
-        Object.assign(input, { type: 'range', min, max, step, value: values[key] });
-        const digits = decimals(step);
-        const update = () => { output.textContent = Number(input.value).toFixed(digits); };
-        input.addEventListener('input', () => {
-          update();
-          onChange(key, Number(input.value));
-        });
-        update();
-        sliderInputs.set(key, { input, update });
-        wrapper.append(head, input);
-        row.append(wrapper);
-        return row;
+    // tabs: [{ id, label }], specs: [{ tab, key, label, min, max, step }], values / defaults:
+    // { [key]: number }, onChange(key, number)
+    setControls(tabs, specs, values, defaults, onChange) {
+      controlInputs.clear();
+      tabList.replaceChildren(...tabs.map(({ id, label }) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'tab-button';
+        button.dataset.tab = id;
+        button.textContent = label;
+        button.setAttribute('role', 'tab');
+        return button;
       }));
+      tabPanels.replaceChildren(...tabs.map(({ id }) => {
+        const panel = document.createElement('div');
+        panel.className = 'tab-panel';
+        panel.dataset.tab = id;
+        panel.setAttribute('role', 'tabpanel');
+        panel.append(...specs.filter(spec => spec.tab === id).map(spec => createControlRow(spec, values, defaults, onChange)));
+        return panel;
+      }));
+      selectTab(tabs[0].id);
     },
 
     setControlValues(values) {
-      for (const [key, { input, update }] of sliderInputs) {
-        input.value = values[key];
-        update();
-      }
+      for (const [key, { show }] of controlInputs) show(values[key]);
     },
+
+    // presets: [{ id, name }], onChoose(id)
+    setPresets(presets, onChoose) {
+      presetRow.replaceChildren(...presets.map(({ id, name }) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'chip';
+        button.textContent = name;
+        button.addEventListener('click', () => onChoose(id));
+        return button;
+      }));
+    },
+
+    // the canvas the sphere preview is drawn into (matcap/matcapPreview.js)
+    previewCanvas,
+    onPreviewDrag(callback) { dragCallback = callback; },
+    onExport(callback) { exportCallback = callback; },
 
     onResetParams(callback) { resetParamsCallback = callback; },
 

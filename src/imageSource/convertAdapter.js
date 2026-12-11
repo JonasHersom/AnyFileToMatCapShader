@@ -23,6 +23,22 @@ export const loaderSettings = {
   startTimeoutMs: 120_000,
 };
 
+// Convert's path search has no limit of its own: when a route fails it just takes the next one,
+// forever (its loop is `for (;;) { next path; try it; on failure continue }`). We cannot edit
+// convert, so the adapter counts the failures convert logs and stops the search itself.
+export const conversionLimits = {
+  maxPathFailures: 5,       // failed routes (over all the formats we try) before we give up
+  timeoutMs: 120_000,       // safety net for searches that loop without logging a failure
+};
+const PATH_FAILED_MESSAGE = 'Conversion path failed';   // logged by convert with console.error
+
+export class ConversionGaveUpError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ConversionGaveUpError';
+  }
+}
+
 export class ConverterNotInstalledError extends Error {
   constructor() {
     super('The file converter is not installed. Run "bun run build:convert" once (see README). '
@@ -39,6 +55,20 @@ function formatConsoleError(args) {
   return args
     .map((arg) => (arg instanceof Error ? arg.message : String(arg)))
     .join(' ');
+}
+
+// Calls `onFailure()` every time convert logs a failed route, until the returned function is
+// called. Wraps console.error of the converter's window, and puts the old one back afterwards.
+function watchPathFailures(win, onFailure) {
+  const converterConsole = win.console;
+  if (!converterConsole || typeof converterConsole.error !== 'function') return () => {};
+  const original = converterConsole.error;
+  const watcher = function (...args) {
+    if (formatConsoleError(args).includes(PATH_FAILED_MESSAGE)) onFailure();
+    return original.apply(converterConsole, args);
+  };
+  converterConsole.error = watcher;
+  return () => { if (converterConsole.error === watcher) converterConsole.error = original; };
 }
 
 // ---- loading the converter into a hidden iframe ----
@@ -205,24 +235,56 @@ export function createConvertAdapter({ loadWindow = getConverterWindow } = {}) {
     throwIfAborted(signal);
     onStatus?.(`Converting ${file.name}…`);
 
-    let lastError = null;
-    for (const from of candidates) {
-      throwIfAborted(signal);
-      // A new copy for every try, in the converter's own realm (its handlers check
-      // `instanceof Uint8Array`): convert hands the buffer to a worker, which empties it here.
-      const input = { name: file.name, bytes: new win.Uint8Array(buffer.slice(0)) };
-      try {
-        const result = await win.tryConvertByTraversing([input], from, target, signal ? { abort: signal } : undefined);
-        const output = result?.files?.[0];
-        if (output?.bytes?.length) {
-          return { name: output.name, bytes: new Uint8Array(output.bytes) };   // copy into this realm
-        }
-      } catch (error) {
-        throwIfAborted(signal);
-        lastError = error;
+    // `search` is what convert sees. It stops when the caller aborts, when too many routes have
+    // failed, or when the conversion takes too long.
+    const search = new AbortController();
+    let gaveUp = null;   // the message for the user, set when WE stopped the search
+    const giveUp = (message) => {
+      if (gaveUp || search.signal.aborted) return;
+      gaveUp = message;
+      search.abort(new DOMException('The conversion was stopped.', 'AbortError'));
+    };
+    const onCallerAbort = () => search.abort(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    signal?.addEventListener('abort', onCallerAbort, { once: true });
+
+    let failures = 0;
+    const stopWatching = watchPathFailures(win, () => {
+      failures++;
+      onStatus?.(`Converting ${file.name}… (attempt ${Math.min(failures + 1, conversionLimits.maxPathFailures)} of ${conversionLimits.maxPathFailures})`);
+      if (failures >= conversionLimits.maxPathFailures) {
+        giveUp(`Something went wrong: the converter tried ${failures} ways to turn ${file.name} into .${targetExt} and none worked. Try a different file.`);
       }
+    });
+    const timer = setTimeout(() => {
+      giveUp(`Something went wrong: converting ${file.name} took too long. Try a different file.`);
+    }, conversionLimits.timeoutMs);
+
+    try {
+      let lastError = null;
+      for (const from of candidates) {
+        if (gaveUp) break;
+        throwIfAborted(signal);
+        // A new copy for every try, in the converter's own realm (its handlers check
+        // `instanceof Uint8Array`): convert hands the buffer to a worker, which empties it here.
+        const input = { name: file.name, bytes: new win.Uint8Array(buffer.slice(0)) };
+        try {
+          const result = await win.tryConvertByTraversing([input], from, target, { abort: search.signal });
+          const output = result?.files?.[0];
+          if (output?.bytes?.length) {
+            return { name: output.name, bytes: new Uint8Array(output.bytes) };   // copy into this realm
+          }
+        } catch (error) {
+          throwIfAborted(signal);
+          lastError = error;
+        }
+      }
+      if (gaveUp) throw new ConversionGaveUpError(gaveUp);
+      throw new Error(lastError?.message || `The converter found no way to turn ${file.name} into .${targetExt}.`);
+    } finally {
+      clearTimeout(timer);
+      stopWatching();
+      signal?.removeEventListener('abort', onCallerAbort);
     }
-    throw new Error(lastError?.message || `The converter found no way to turn ${file.name} into .${targetExt}.`);
   }
 
   return {

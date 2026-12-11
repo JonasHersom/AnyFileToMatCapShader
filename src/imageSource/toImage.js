@@ -3,6 +3,8 @@
 //   2. otherwise convert turns it into a PNG. The converter (and its WASM) is imported lazily,
 //      so a page that only ever sees images never loads it.
 
+import { readTextForImage, renderTextImage } from './textToImage.js';
+
 export const MAX_FILE_BYTES = 100 * 1024 * 1024;
 export const MAX_IMAGE_SIZE = 2048;   // px on the long side, larger images are scaled down
 
@@ -46,12 +48,14 @@ async function tryBrowserDecode(file) {
 
 /**
  * @param {File} file
- * @param {{ signal?: AbortSignal, onStatus?: (text: string) => void, convertFile?: Function }} options
- *   `convertFile` is only passed in tests.
- * @returns {Promise<{ bitmap: ImageBitmap, previewUrl: string, converted: boolean }>}
+ * @param {{ signal?: AbortSignal, onStatus?: (text: string) => void, convertFile?: Function,
+ *           readText?: Function, renderText?: Function }} options
+ *   `convertFile`, `readText` and `renderText` are only passed in tests.
+ * @returns {Promise<{ bitmap: ImageBitmap, previewUrl: string, converted: boolean, renderedAsText?: boolean }>}
  *   The caller closes the bitmap and revokes previewUrl (URL.revokeObjectURL) when done.
+ *   A plain-text file that convert could not handle (or gave up on) is drawn as text instead.
  */
-export async function fileToImage(file, { signal, onStatus, convertFile } = {}) {
+export async function fileToImage(file, { signal, onStatus, convertFile, readText = readTextForImage, renderText = renderTextImage } = {}) {
   checkFileSize(file);
 
   const direct = await tryBrowserDecode(file);
@@ -65,7 +69,14 @@ export async function fileToImage(file, { signal, onStatus, convertFile } = {}) 
     output = await convertFile(file, 'png', { signal, onStatus });
   } catch (error) {
     if (signal?.aborted) throw error;
-    if (error.name === 'ConverterNotInstalledError') throw error;
+    const text = await readText(file);
+    if (text !== null) {
+      onStatus?.(`Drawing the text of ${file.name}…`);
+      const page = await renderText(text);
+      return { bitmap: await limitSize(page.bitmap), previewUrl: URL.createObjectURL(page.blob), converted: true, renderedAsText: true };
+    }
+    // these two already say what to do next
+    if (error.name === 'ConverterNotInstalledError' || error.name === 'ConversionGaveUpError') throw error;
     throw new Error(`Couldn't turn this file into an image. ${error.message}`);
   }
 

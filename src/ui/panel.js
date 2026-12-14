@@ -40,7 +40,7 @@ export function createUi() {
   // a phone has little room: start with the panel closed
   if (window.matchMedia('(max-width: 720px)').matches) panel.open = false;
 
-  // ---- status line ----
+  //  status line 
   let hideTimer = 0;
   const status = {
     show(text, { error = false, hideAfterMs = 0 } = {}) {
@@ -54,7 +54,7 @@ export function createUi() {
     hide() { statusBar.classList.add('hidden'); },
   };
 
-  // ---- fps counter: call tick(dt) every frame, the label updates twice a second ----
+  //  fps counter: call tick(dt) every frame, the label updates twice a second 
   let frames = 0;
   let elapsed = 0;
   const fps = {
@@ -68,7 +68,7 @@ export function createUi() {
     },
   };
 
-  // ---- MatCap picker: round thumbnails, the built-in ones and the ones the user saved ----
+  //  MatCap picker: round thumbnails, the built-in ones and the ones the user saved 
   let matcapChosenCallback = () => {};
   let savedDeletedCallback = () => {};
   let saveCallback = () => {};
@@ -86,7 +86,7 @@ export function createUi() {
   let useGeneratedCallback = () => {};
   useGeneratedButton.addEventListener('click', () => useGeneratedCallback());
 
-  // ---- a file for the MatCap: click, keyboard, or drop anywhere on the page ----
+  //  a file for the MatCap: click, keyboard, or drop anywhere on the page 
   let matcapFileCallback = () => {};
   const hasFiles = (event) => event.dataTransfer?.types?.includes('Files');
 
@@ -133,7 +133,7 @@ export function createUi() {
     if (file) matcapFileCallback(file);
   });
 
-  // ---- the controls of the generated MatCap ----
+  //  the controls of the generated MatCap 
   const decimals = (step) => (step >= 1 ? 0 : Math.min(3, Math.ceil(-Math.log10(step))));
   const controlInputs = new Map();   // key -> { slider, number, digits }
   let resetParamsCallback = () => {};
@@ -255,7 +255,7 @@ export function createUi() {
     fps,
     UPLOAD_ID,
 
-    // ---- models ----
+    //  models 
     setModels(models) {
       modelSelect.replaceChildren(...models.map(({ id, name }) => new Option(name, id)));
     },
@@ -286,12 +286,12 @@ export function createUi() {
       });
     },
 
-    // ---- built-in MatCaps: matcaps is [{ id, name, url }] ----
+    //  built-in MatCaps: matcaps is [{ id, name, url }] 
     setMatCaps(matcaps) {
       matcapGrid.replaceChildren(...matcaps.map(createThumbnail));
     },
 
-    // ---- the MatCaps the user saved: [{ id, name, url }]. Hidden while there are none. ----
+    //  the MatCaps the user saved: [{ id, name, url }]. Hidden while there are none. 
     setSavedMatCaps(matcaps) {
       savedGrid.replaceChildren(...matcaps.map((matcap) => {
         const item = document.createElement('div');
@@ -322,7 +322,7 @@ export function createUi() {
 
     onMatCapChosen(callback) { matcapChosenCallback = callback; },
 
-    // ---- the generated MatCap ----
+    //  the generated MatCap 
     onMatCapFile(callback) { matcapFileCallback = callback; },
 
     setBusy(busy) {
@@ -390,7 +390,7 @@ export function createUi() {
 
     onResetParams(callback) { resetParamsCallback = callback; },
 
-    // ---- camera ----
+    //  camera 
     onResetCamera(callback) { resetCameraCallback = callback; },
   };
 }

@@ -39,7 +39,7 @@ test('readTextForImage: text files give text, binary and empty files give null',
   assert.equal(await readTextForImage(new File([], 'x.txt')), null);
 });
 
-// ---- fileToImage: the fallback ----
+//  fileToImage: the fallback 
 globalThis.URL.createObjectURL ??= () => 'blob:test';
 globalThis.createImageBitmap = async () => ({ width: 8, height: 8, close() {} });
 const gaveUp = Object.assign(new Error('Something went wrong'), { name: 'ConversionGaveUpError' });

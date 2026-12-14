@@ -25,7 +25,7 @@ test('the light direction is always a unit vector', () => {
   }
 });
 
-// ---- turning the sphere ----
+//  turning the sphere 
 
 test('no turning is the identity', () => {
   const rows = viewToPictureRows(0, 0, 0);
@@ -77,7 +77,7 @@ test('pixelate: 0 is off, then 512 pixels down to 4', () => {
   assert.equal(pixelCells(-3), 0);
 });
 
-// ---- the bytes for the GPU ----
+//  the bytes for the GPU 
 
 test('packParams matches the 128 bytes of struct Params in matcapGenerate.wgsl', () => {
   const packed = packParams({
@@ -123,7 +123,7 @@ test('shininess never reaches 0 (pow(0, 0) is undefined in WGSL)', () => {
   assert.equal(packParams({ shininess: 0 }, 5)[18], 1);
 });
 
-// ---- what the panel is built from ----
+//  what the panel is built from 
 
 test('every control has a default inside its range, and belongs to a tab', () => {
   const tabIds = TABS.map(t => t.id);

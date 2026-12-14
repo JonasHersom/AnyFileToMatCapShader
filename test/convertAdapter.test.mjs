@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createConvertAdapter, conversionLimits } from '../src/imageSource/convertAdapter.js';
+import {
+  createConvertAdapter, conversionLimits, useTimerAnimationFrames, measureAnimationFrames, CONVERTER_FRAME_STYLE,
+} from '../src/imageSource/convertAdapter.js';
 
 const fmt = (format, extension, mime, flags) => ({ format, extension, mime, internal: format, name: format, category: 'x', from: false, to: false, ...flags });
 const handlerDefs = [
@@ -216,4 +218,151 @@ test('the user aborting is still an AbortError, not a "gave up"', async () => {
   const job = convertFile(file('a.pdf'), 'png', { signal: controller.signal });
   setTimeout(() => controller.abort(), 10);
   await assert.rejects(job, { name: 'AbortError' });
+});
+
+
+//  animation frames: the converter's iframe is not shown, so the browser throttles its frames 
+
+// a window whose animation frames arrive every `frameMs` (60 fps ~ 16, a throttled iframe ~ 1000, 0 = never)
+function windowWithFrames(frameMs, extra = {}) {
+  const win = {
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (id) => clearTimeout(id),
+    performance: { now: () => performance.now() },
+    requestAnimationFrame: (callback) => { if (frameMs > 0) setTimeout(() => callback(performance.now()), frameMs); return 1; },
+    cancelAnimationFrame() {},
+    ...extra,
+  };
+  return win;
+}
+
+test('useTimerAnimationFrames: frames come from a timer, with a timestamp, and can be cancelled', async () => {
+  const win = windowWithFrames(5000);          // the native frames would take 5 s
+  assert.equal(useTimerAnimationFrames(win), true);
+  const timestamp = await new Promise(resolve => win.requestAnimationFrame(resolve));
+  assert.equal(typeof timestamp, 'number');
+  let called = false;
+  const id = win.requestAnimationFrame(() => { called = true; });
+  win.cancelAnimationFrame(id);
+  win.cancelAnimationFrame(99999);             // an unknown id is fine
+  await new Promise(r => setTimeout(r, 60));
+  assert.equal(called, false);
+  const first = win.requestAnimationFrame(() => {}), second = win.requestAnimationFrame(() => {});
+  assert.notEqual(first, second);
+});
+
+test('useTimerAnimationFrames: only once per window, and not for a window without timers', () => {
+  const win = windowWithFrames(16);
+  assert.equal(useTimerAnimationFrames(win), true);
+  const replaced = win.requestAnimationFrame;
+  assert.equal(useTimerAnimationFrames(win), false);
+  assert.equal(win.requestAnimationFrame, replaced);
+  assert.equal(useTimerAnimationFrames({}), false);
+});
+
+test('a conversion that waits for 2 frames per step is not slowed down by a throttled iframe', async () => {
+  const twoFrames = (win) => new Promise(resolve => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
+  const throttled = () => windowWithFrames(150, {   // "150 ms a frame", 1000 in a real throttled iframe
+    handlerDefs, Uint8Array,
+    async tryConvertByTraversing() {
+      for (let step = 0; step < 3; step++) await twoFrames(this);   // pandoc -> html -> svg -> png
+      return { files: [{ name: 'a.png', bytes: new Uint8Array([1]) }] };
+    },
+  });
+
+  const slow = throttled();                                     // what the iframe used to do
+  let started = Date.now();
+  await slow.tryConvertByTraversing();
+  const before = Date.now() - started;
+  assert.ok(before >= 800, `expected the throttled frames to cost ~900 ms, it took ${before} ms`);
+
+  const win = throttled();                                      // the same window, through the adapter
+  const { convertFile } = createConvertAdapter({ loadWindow: async () => win, log() {} });
+  started = Date.now();
+  await convertFile(file('a.pdf'), 'png');
+  const after = Date.now() - started;
+  assert.ok(after < before / 4, `expected the adapter to be much faster than ${before} ms, it took ${after} ms`);
+});
+
+test('measureAnimationFrames reports the real frame rate, and 0 when no frame ever comes', async () => {
+  const fast = await new Promise(resolve => measureAnimationFrames(windowWithFrames(10), resolve, 150, 50));
+  assert.ok(fast > 30 && fast < 150, `${fast}`);
+  const throttled = await new Promise(resolve => measureAnimationFrames(windowWithFrames(1000), resolve, 150, 50));
+  assert.ok(throttled <= 7, `${throttled}`);
+  const never = await new Promise(resolve => measureAnimationFrames(windowWithFrames(0), resolve, 50, 20));
+  assert.equal(never, 0);
+  measureAnimationFrames({}, () => assert.fail('no window to measure'));   // not a window: nothing happens
+});
+
+test('the frame the converter lives in is in view and not "hidden", which browsers throttle', () => {
+  assert.doesNotMatch(CONVERTER_FRAME_STYLE, /visibility\s*:\s*hidden/);
+  assert.doesNotMatch(CONVERTER_FRAME_STYLE, /display\s*:\s*none/);
+  assert.doesNotMatch(CONVERTER_FRAME_STYLE, /(left|top)\s*:\s*-/);          // not off screen
+  assert.match(CONVERTER_FRAME_STYLE, /opacity\s*:\s*0/);                     // but not seen
+  assert.match(CONVERTER_FRAME_STYLE, /pointer-events\s*:\s*none/);
+  assert.match(CONVERTER_FRAME_STYLE, /width\s*:\s*[1-9]\d*px/);              // laid out: a real size
+  assert.match(CONVERTER_FRAME_STYLE, /height\s*:\s*[1-9]\d*px/);
+});
+
+test('every conversion logs how long it took and how many routes failed', async () => {
+  const lines = [];
+  const win = fakeWindow(async () => ({ files: [{ name: 'a.png', bytes: new Uint8Array([1]) }] }));
+  const { convertFile } = createConvertAdapter({ loadWindow: async () => win, log: (line) => lines.push(line) });
+  await convertFile(file('a.pdf'), 'png');
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /a\.pdf -> \.png in \d+\.\d s \(0 failed routes, from /);
+});
+
+//  slow conversions: the status line shows the time and says why it can take long 
+
+test('while convert works the status line shows the elapsed time, then explains that some conversions are slow', async () => {
+  const saved = { ...conversionLimits };
+  Object.assign(conversionLimits, { statusEveryMs: 20, slowHintAfterMs: 120 });
+  try {
+    const lines = [];
+    const win = fakeWindow(async () => {
+      await new Promise(r => setTimeout(r, 300));          // a slow conversion
+      return { files: [{ name: 'a.png', bytes: new Uint8Array([1]) }] };
+    });
+    const { convertFile } = createConvertAdapter({ loadWindow: async () => win, log() {} });
+    await convertFile(file('song.pdf'), 'png', { onStatus: (line) => lines.push(line) });
+
+    assert.equal(lines.filter(l => l.startsWith('Converting song.pdf…')).length > 3, true, 'refreshed while it works');
+    const first = lines.find(l => l.startsWith('Converting')), last = lines.at(-1);
+    assert.doesNotMatch(first, / \d+ s/);          // no counter and no hint in the first line
+    assert.doesNotMatch(first, /slow/);
+    assert.ok(lines.some(l => /… \d+ s/.test(l) && !/slow/.test(l)), 'a counter comes before the hint');
+    assert.match(last, /Some conversions are slow with the converter library/);
+    assert.match(last, /audio and large files/);
+
+    const count = lines.length;
+    await new Promise(r => setTimeout(r, 120));
+    assert.equal(lines.length, count, 'the ticker stops when the conversion is over');
+  } finally {
+    Object.assign(conversionLimits, saved);
+  }
+});
+
+test('the status line counts seconds, and the attempt number when routes failed', async () => {
+  const saved = { ...conversionLimits };
+  Object.assign(conversionLimits, { statusEveryMs: 10, slowHintAfterMs: 1e9 });
+  try {
+    const lines = [];
+    const converterConsole = { error() {} };
+    const win = { handlerDefs, Uint8Array, console: converterConsole, async tryConvertByTraversing() {
+      converterConsole.error('[x] Conversion path failed: y');
+      await new Promise(r => setTimeout(r, 80));
+      return { files: [{ name: 'a.png', bytes: new Uint8Array([1]) }] };
+    } };
+    const { convertFile } = createConvertAdapter({ loadWindow: async () => win, log() {} });
+    await convertFile(file('a.pdf'), 'png', { onStatus: (line) => lines.push(line) });
+    assert.ok(lines.some(l => /\(attempt 2 of 5\)/.test(l)));
+    assert.ok(lines.every(l => !/slow/.test(l)));
+  } finally {
+    Object.assign(conversionLimits, saved);
+  }
+});
+
+test('the safety timeout is far longer than a slow conversion (audio: about 20 s per minute of sound)', () => {
+  assert.ok(conversionLimits.timeoutMs >= 5 * 60_000);
 });

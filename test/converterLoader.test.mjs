@@ -55,7 +55,9 @@ test('the iframe is started, survives a reload, and is ready when convert logs i
   const output = await result;
   assert.deepEqual([...output.bytes], [1, 2]);
   assert.equal(appended, 1);
-  assert.match(iframe.style.cssText ?? iframe.style, /left:-10000px/);   // hidden, but laid out
+  const style = iframe.style.cssText ?? iframe.style;
+  assert.match(style, /opacity:0/);                      // not seen, but in view and not "hidden":
+  assert.doesNotMatch(style, /visibility:hidden|left:-/); // browsers throttle those (see CONVERTER_FRAME_STYLE)
   assert.equal(iframe.src, 'convert/index.html');   // the file, not the folder: see convertAdapter.js
 });
 

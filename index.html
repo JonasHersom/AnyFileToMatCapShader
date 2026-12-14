@@ -208,7 +208,7 @@
               <input type="file" id="file-input" hidden>
             </div>
             <img id="source-preview" alt="The image the MatCap was made from" title="The image the sphere is made from" hidden>
-            <p class="hint">Images are wrapped around a sphere. Other files (SVG, PDF, documents, videos, etc.) are converted to an image first. Note that converting can take a while for large files.</p>
+            <p class="hint">Images work right away. Other files (SVG, PDF, documents, video, …) are converted to an image in the browser first.</p>
           </section>
 
           <!-- The generated MatCap: the sphere itself, and what shapes it -->
@@ -235,7 +235,7 @@
             </select>
             <button type="button" id="model-upload-btn" class="panel-button">Upload a 3D file…</button>
             <input type="file" id="model-file-input" accept=".obj,.stl,.ply,.glb,.gltf,.fbx,.dae,.3mf" hidden>
-            <p class="hint">.obj files open directly, other formats are converted to .obj first.</p>
+            <p class="hint">.obj opens directly, the other formats are converted to OBJ first.</p>
           </section>
 
           <!-- Camera -->
@@ -254,7 +254,7 @@
     <div id="drop-overlay">Drop a file to make a MatCap from it</div>
   </main>
 
-  <!-- course helpers: -->
+  <!-- course helpers: classic scripts (they define globals), they must come before the module -->
   <script src="./lib/MV.js"></script>
   <script src="./lib/genmipmap.js"></script>
   <script src="./lib/OBJParser.js"></script>

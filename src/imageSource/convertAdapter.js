@@ -28,7 +28,11 @@ export const loaderSettings = {
 // convert, so the adapter counts the failures convert logs and stops the search itself.
 export const conversionLimits = {
   maxPathFailures: 5,       // failed routes (over all the formats we try) before we give up
-  timeoutMs: 120_000,       // safety net for searches that loop without logging a failure
+  timeoutMs: 600_000,       // safety net for searches that loop without logging a failure. Long
+                            // because slow conversions are real: audio takes about 20 s per minute of
+                            // sound (see "Slow conversions" in architecture.md)
+  statusEveryMs: 1000,      // the status line is refreshed with the elapsed time this often ...
+  slowHintAfterMs: 8000,    // ... and after this long it says that some conversions are just slow
 };
 const PATH_FAILED_MESSAGE = 'Conversion path failed';   // logged by convert with console.error
 
@@ -71,7 +75,74 @@ function watchPathFailures(win, onFailure) {
   return () => { if (converterConsole.error === watcher) converterConsole.error = original; };
 }
 
-// ---- loading the converter into a hidden iframe ----
+// animation frames 
+//
+// Convert waits for animation frames all the time: after every step of a conversion
+// (`await Promise.all([doConvert(...), rAF + rAF])`), after every failed step, and inside handlers
+// (htmlToSvg, pptxRenderer, epub, and pdf.js, which draws a PDF page in chunks, ONE chunk PER
+// FRAME). In a page you look at that is 60 frames a second. In our hidden iframe browsers
+// throttle (Firefox: about 1 frame a second for invisible or off-screen frames) or stop them, so a
+// complex PDF page takes minutes. The iframe's requestAnimationFrame is therefore replaced by a
+// timer, which nothing throttles in a visible tab. Nothing in convert needs a real frame: it only
+// uses them as "let the browser breathe", and the page is never shown.
+const FRAME_MS = 16;
+const patchedWindows = new WeakSet();
+
+export function useTimerAnimationFrames(win) {
+  if (patchedWindows.has(win) || typeof win.setTimeout !== 'function') return false;
+  patchedWindows.add(win);
+  let nextId = 1;
+  const pending = new Map();   // id -> timer
+  win.requestAnimationFrame = (callback) => {
+    const id = nextId++;
+    pending.set(id, win.setTimeout(() => {
+      pending.delete(id);
+      callback(win.performance?.now?.() ?? Date.now());
+    }, FRAME_MS));
+    return id;
+  };
+  win.cancelAnimationFrame = (id) => {
+    const timer = pending.get(id);
+    if (timer !== undefined) {
+      win.clearTimeout(timer);
+      pending.delete(id);
+    }
+  };
+  return true;
+}
+
+// How many animation frames per second the window really gets (a visible page: about 60). Only
+// used to log what the browser does to the converter, to see if the replacement above matters.
+// Call it BEFORE useTimerAnimationFrames. `report(framesPerSecond)` is called once.
+export function measureAnimationFrames(win, report, ms = 1000, graceMs = 1000) {
+  const native = win.requestAnimationFrame;
+  if (typeof native !== 'function' || typeof win.setTimeout !== 'function') return;
+  const now = () => win.performance?.now?.() ?? Date.now();
+  const started = now();
+  let frames = 0;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    report(frames / ((now() - started) / 1000));
+  };
+  const tick = () => {
+    frames++;
+    if (now() - started < ms) native.call(win, tick);
+    else finish();
+  };
+  native.call(win, tick);
+  win.setTimeout(finish, ms + graceMs);   // frames that never come are a result too: 0
+}
+
+// Off screen, so nobody sees it, but laid out, IN the viewport, and not `visibility:hidden` or
+// `display:none`: browsers treat those as "not shown" and throttle what runs in them. opacity 0,
+// behind the page, no pointer events. It has a real size because some of convert's handlers render
+// through the DOM and measure it.
+export const CONVERTER_FRAME_STYLE =
+  'position:fixed;left:0;top:0;width:1024px;height:768px;border:0;opacity:0;z-index:-1;pointer-events:none;';
+
+// loading the converter into a hidden iframe 
 
 async function startConverter(onStatus) {
   let installed = false;
@@ -88,9 +159,9 @@ async function startConverter(onStatus) {
   iframe.title = 'file converter (hidden)';
   iframe.setAttribute('aria-hidden', 'true');
   iframe.tabIndex = -1;
-  // Off screen but laid out: some of convert's handlers render through the DOM, and display:none
-  // iframes have no layout.
-  iframe.style.cssText = 'position:fixed;left:-10000px;top:0;width:1024px;height:768px;border:0;visibility:hidden;pointer-events:none;';
+  // Not shown, but not hidden either: see CONVERTER_FRAME_STYLE.
+  iframe.setAttribute('inert', '');
+  iframe.style.cssText = CONVERTER_FRAME_STYLE;
   document.body.append(iframe);
 
   try {
@@ -109,6 +180,7 @@ function waitUntilReady(iframe, onStatus) {
   return new Promise((resolve, reject) => {
     const started = Date.now();
     const hooked = new WeakSet();
+    const hookedConsole = new WeakSet();
     const announced = new WeakSet();
     const errors = [];
     let candidate = null;
@@ -133,8 +205,16 @@ function waitUntilReady(iframe, onStatus) {
           );
         }
 
-        if (!hooked.has(win) && win.console) {
+        if (!hooked.has(win)) {
           hooked.add(win);
+          measureAnimationFrames(win, (fps) => {
+            console.info(`[convert-adapter] the converter window gets ${fps.toFixed(1)} animation frames per second `
+              + '(a visible page gets about 60). Its animation frames are timers, so conversions do not wait for them.');
+          });
+          useTimerAnimationFrames(win);
+        }
+        if (win.console && !hookedConsole.has(win)) {
+          hookedConsole.add(win);
           if (typeof win.console.log === 'function') {
             const log = win.console.log.bind(win.console);
             win.console.log = (...args) => {
@@ -210,10 +290,10 @@ function getConverterWindow(signal, onStatus) {
   });
 }
 
-// ---- the adapter ----
+// the adapter
 
 // `loadWindow` is only replaced in tests.
-export function createConvertAdapter({ loadWindow = getConverterWindow } = {}) {
+export function createConvertAdapter({ loadWindow = getConverterWindow, log = (...args) => console.info(...args) } = {}) {
   // convert keeps state for one search in module variables, so two conversions must not overlap
   let queue = Promise.resolve();
 
@@ -222,6 +302,7 @@ export function createConvertAdapter({ loadWindow = getConverterWindow } = {}) {
     onStatus?.('Loading the converter…');
     const win = await loadWindow(signal, onStatus);
     throwIfAborted(signal);
+    useTimerAnimationFrames(win);   // also when the window was reloaded after it was hooked
 
     const target = findTargetNode(win.handlerDefs, targetExt);
     if (!target) throw new Error(`The converter cannot make .${targetExt} files.`);
@@ -233,7 +314,24 @@ export function createConvertAdapter({ loadWindow = getConverterWindow } = {}) {
 
     const buffer = await file.arrayBuffer();
     throwIfAborted(signal);
-    onStatus?.(`Converting ${file.name}…`);
+    const startedAt = Date.now();
+    let failures = 0;
+
+    // One status line for the whole conversion: the file, which attempt it is, how long it has been
+    // running, and (when it is slow) why that is not a bug. Nothing else is shown while convert
+    // works, so without the elapsed time a 1 minute audio conversion looks like a frozen page.
+    const statusLine = () => {
+      const elapsed = Date.now() - startedAt;
+      let line = `Converting ${file.name}…`;
+      if (failures > 0) line += ` (attempt ${Math.min(failures + 1, conversionLimits.maxPathFailures)} of ${conversionLimits.maxPathFailures})`;
+      if (elapsed >= conversionLimits.statusEveryMs * 2) line += ` ${Math.floor(elapsed / 1000)} s`;
+      if (elapsed >= conversionLimits.slowHintAfterMs) {
+        line += ' · Some conversions are slow with the converter library (audio and large files can take a minute or more). Still working…';
+      }
+      return line;
+    };
+    onStatus?.(statusLine());
+    const ticker = onStatus ? setInterval(() => onStatus(statusLine()), conversionLimits.statusEveryMs) : null;
 
     // `search` is what convert sees. It stops when the caller aborts, when too many routes have
     // failed, or when the conversion takes too long.
@@ -247,10 +345,9 @@ export function createConvertAdapter({ loadWindow = getConverterWindow } = {}) {
     const onCallerAbort = () => search.abort(signal.reason ?? new DOMException('Aborted', 'AbortError'));
     signal?.addEventListener('abort', onCallerAbort, { once: true });
 
-    let failures = 0;
     const stopWatching = watchPathFailures(win, () => {
       failures++;
-      onStatus?.(`Converting ${file.name}… (attempt ${Math.min(failures + 1, conversionLimits.maxPathFailures)} of ${conversionLimits.maxPathFailures})`);
+      onStatus?.(statusLine());
       if (failures >= conversionLimits.maxPathFailures) {
         giveUp(`Something went wrong: the converter tried ${failures} ways to turn ${file.name} into .${targetExt} and none worked. Try a different file.`);
       }
@@ -271,6 +368,8 @@ export function createConvertAdapter({ loadWindow = getConverterWindow } = {}) {
           const result = await win.tryConvertByTraversing([input], from, target, { abort: search.signal });
           const output = result?.files?.[0];
           if (output?.bytes?.length) {
+            log(`[convert-adapter] ${file.name} -> .${targetExt} in ${((Date.now() - startedAt) / 1000).toFixed(1)} s `
+              + `(${failures} failed route${failures === 1 ? '' : 's'}, from ${from.handler.name}/${from.format.format})`);
             return { name: output.name, bytes: new Uint8Array(output.bytes) };   // copy into this realm
           }
         } catch (error) {
@@ -282,6 +381,7 @@ export function createConvertAdapter({ loadWindow = getConverterWindow } = {}) {
       throw new Error(lastError?.message || `The converter found no way to turn ${file.name} into .${targetExt}.`);
     } finally {
       clearTimeout(timer);
+      clearInterval(ticker);
       stopWatching();
       signal?.removeEventListener('abort', onCallerAbort);
     }

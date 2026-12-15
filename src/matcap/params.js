@@ -65,7 +65,7 @@ export const PARAM_SPECS = [
   { tab: 'material', key: 'shininess', label: 'Shininess', min: 1, max: 200, step: 1 },
 ];
 
-// presets 
+// ---- presets ----
 
 // How the sphere sits: a preset never moves it, so choosing "Glossy" does not undo your turning.
 export const ORIENTATION_KEYS = ['yaw', 'pitch', 'roll', 'tilesX', 'tilesY'];
@@ -90,7 +90,7 @@ export function applyPreset(current, preset) {
   return { ...DEFAULT_PARAMS, ...preset.values, ...kept };
 }
 
-//  maths 
+// ---- maths ----
 
 const RADIANS = Math.PI / 180;
 

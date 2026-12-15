@@ -4,7 +4,7 @@
 // works from a sub-folder of the server).
 
 export const MODELS = [
-  { id: 'sphere', name: 'Sphere (built-in)', builtin: 'sphere' },
+  { id: 'sphere', name: 'Sphere', builtin: 'sphere' },
   { id: 'beaver', name: 'Beaver', url: 'models/beaver.obj' },
   { id: 'platypus', name: 'Platypus', url: 'models/platypus.obj' },
   { id: 'teapot', name: 'Teapot', url: 'models/teapot.obj' },

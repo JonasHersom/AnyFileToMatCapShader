@@ -3,6 +3,7 @@
 ## Code
 
 - **File conversion:** [p2r3/convert](https://github.com/p2r3/convert) ("Convert to it!"), GPL-2.0-or-later, © PortalRunner and contributors. Included unmodified in `src/convert/`.
+- **Cross-origin isolation on static hosting** (`public/coi-serviceworker.js`): the approach of [coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker) (Guido Zuidhof) and [mini-coi](https://github.com/WebReflection/mini-coi) (Andrea Giammarchi), MIT, the same one convert ships in its own `mini-coi.js`.
 - **Course helpers** (`public/lib/`): MV.js, genmipmap.js, OBJParser.js, from the DTU course 02561 Computer Graphics.
 
 ## Models (`public/models/*.obj`)

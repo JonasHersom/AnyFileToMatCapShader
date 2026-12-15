@@ -26,16 +26,23 @@ export async function canvasToBlob(
   return new Uint8Array(await blob.arrayBuffer());
 }
 
-export async function blobToCanvas(bundle: CanvasBundle, bytes: Uint8Array, mime: string) {
+export async function blobToCanvas(
+  bundle: CanvasBundle,
+  bytes: Uint8Array,
+  mime: string,
+) {
   const blob = new Blob([bytes as BlobPart], { type: mime });
-
   const image = await createImageBitmap(blob);
 
-  bundle.canvas.width = image.width;
-  bundle.canvas.height = image.height;
-  bundle.ctx.drawImage(image, 0, 0);
-  image.close();
+  try {
+    bundle.canvas.width = image.width;
+    bundle.canvas.height = image.height;
+    bundle.ctx.drawImage(image, 0, 0);
+  } finally {
+    image.close();
+  }
 }
+
 
 const scaled = (side: number, from: number, to: number) =>
   from ? Math.max(1, Math.round((side * to) / from)) : side;

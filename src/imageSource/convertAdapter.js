@@ -75,6 +75,16 @@ function watchPathFailures(win, onFailure) {
   return () => { if (converterConsole.error === watcher) converterConsole.error = original; };
 }
 
+// ffmpeg (audio, video, many images) refuses to run on a page that is not cross-origin isolated
+// ("can't run without multithreading!"). On a static host that is fixed by coi-serviceworker.js,
+// and when that does not work (service workers blocked, an old browser) this says why.
+export function isolationHint(win) {
+  if (win?.crossOriginIsolated !== false) return '';
+  return ' This page is not cross-origin isolated, which ffmpeg needs (the server must send the'
+    + ' Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy headers, or service workers must be'
+    + ' allowed for coi-serviceworker.js), so conversions that use ffmpeg cannot work here.';
+}
+
 // animation frames 
 //
 // Convert waits for animation frames all the time: after every step of a conversion
@@ -142,7 +152,7 @@ export function measureAnimationFrames(win, report, ms = 1000, graceMs = 1000) {
 export const CONVERTER_FRAME_STYLE =
   'position:fixed;left:0;top:0;width:1024px;height:768px;border:0;opacity:0;z-index:-1;pointer-events:none;';
 
-// loading the converter into a hidden iframe 
+// ---- loading the converter into a hidden iframe ----
 
 async function startConverter(onStatus) {
   let installed = false;
@@ -290,7 +300,7 @@ function getConverterWindow(signal, onStatus) {
   });
 }
 
-// the adapter
+// ---- the adapter ----
 
 // `loadWindow` is only replaced in tests.
 export function createConvertAdapter({ loadWindow = getConverterWindow, log = (...args) => console.info(...args) } = {}) {
@@ -349,11 +359,11 @@ export function createConvertAdapter({ loadWindow = getConverterWindow, log = (.
       failures++;
       onStatus?.(statusLine());
       if (failures >= conversionLimits.maxPathFailures) {
-        giveUp(`Something went wrong: the converter tried ${failures} ways to turn ${file.name} into .${targetExt} and none worked. Try a different file.`);
+        giveUp(`Something went wrong: the converter tried ${failures} ways to turn ${file.name} into .${targetExt} and none worked. Try a different file.${isolationHint(win)}`);
       }
     });
     const timer = setTimeout(() => {
-      giveUp(`Something went wrong: converting ${file.name} took too long. Try a different file.`);
+      giveUp(`Something went wrong: converting ${file.name} took too long. Try a different file.${isolationHint(win)}`);
     }, conversionLimits.timeoutMs);
 
     try {
@@ -378,7 +388,7 @@ export function createConvertAdapter({ loadWindow = getConverterWindow, log = (.
         }
       }
       if (gaveUp) throw new ConversionGaveUpError(gaveUp);
-      throw new Error(lastError?.message || `The converter found no way to turn ${file.name} into .${targetExt}.`);
+      throw new Error((lastError?.message || `The converter found no way to turn ${file.name} into .${targetExt}.`) + isolationHint(win));
     } finally {
       clearTimeout(timer);
       clearInterval(ticker);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createConvertAdapter, conversionLimits, useTimerAnimationFrames, measureAnimationFrames, CONVERTER_FRAME_STYLE,
+  createConvertAdapter, conversionLimits, useTimerAnimationFrames, measureAnimationFrames, CONVERTER_FRAME_STYLE, isolationHint,
 } from '../src/imageSource/convertAdapter.js';
 
 const fmt = (format, extension, mime, flags) => ({ format, extension, mime, internal: format, name: format, category: 'x', from: false, to: false, ...flags });
@@ -365,4 +365,36 @@ test('the status line counts seconds, and the attempt number when routes failed'
 
 test('the safety timeout is far longer than a slow conversion (audio: about 20 s per minute of sound)', () => {
   assert.ok(conversionLimits.timeoutMs >= 5 * 60_000);
+});
+
+
+//  ffmpeg needs a cross-origin isolated page 
+
+test('isolationHint only speaks up when the converter window is known not to be isolated', () => {
+  assert.match(isolationHint({ crossOriginIsolated: false }), /not cross-origin isolated, which ffmpeg needs/);
+  assert.match(isolationHint({ crossOriginIsolated: false }), /coi-serviceworker\.js/);
+  assert.equal(isolationHint({ crossOriginIsolated: true }), '');
+  assert.equal(isolationHint({}), '');                 // an old browser without the property: no guess
+  assert.equal(isolationHint(undefined), '');
+});
+
+test('after 5 failed routes on a page that is not isolated the message says why, on an isolated page it does not', async () => {
+  for (const [isolated, expected] of [[false, true], [true, false]]) {
+    const { win } = endlessSearch();
+    win.crossOriginIsolated = isolated;
+    const { convertFile } = createConvertAdapter({ loadWindow: async () => win, log() {} });
+    await assert.rejects(convertFile(file('a.pdf'), 'png'), (error) => {
+      assert.equal(error.name, 'ConversionGaveUpError');
+      assert.match(error.message, /Try a different file/);
+      assert.equal(/cross-origin isolated/.test(error.message), expected);
+      return true;
+    });
+  }
+});
+
+test('a plain converter error also gets the hint on a page that is not isolated', async () => {
+  const win = fakeWindow(async () => { throw new Error("can't run without multithreading!"); });
+  win.crossOriginIsolated = false;
+  const { convertFile } = createConvertAdapter({ loadWindow: async () => win, log() {} });
+  await assert.rejects(convertFile(file('a.pdf'), 'png'), /multithreading!.*not cross-origin isolated/);
 });

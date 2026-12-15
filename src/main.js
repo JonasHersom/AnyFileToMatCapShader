@@ -288,7 +288,7 @@ async function main() {
     ui.status.error(`Could not read your saved MatCaps: ${error.message}`);
   }
   ui.onMatCapChosen(chooseMatCap);
-  await chooseMatCap(MATCAPS[0].id);   // before the first model, so its status message is the last one shown
+  await chooseMatCap('custom2');   // before the first model, so its status message is the last one shown
 
   ui.setModels(MODELS);
   ui.onModelChosen(chooseModel);
@@ -304,8 +304,8 @@ async function main() {
     ui.setUploadedModel(file.name);
   });
 
-  ui.selectModel(MODELS[0].id);
-  await chooseModel(MODELS[0].id);
+  ui.selectModel('dragon');
+  await chooseModel('dragon');
 
   let last = null;   // the first frame has no previous frame, so its dt is 0
   function frame(now) {

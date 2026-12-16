@@ -304,8 +304,8 @@ async function main() {
     ui.setUploadedModel(file.name);
   });
 
-  ui.selectModel('dragon');
-  await chooseModel('dragon');
+  ui.selectModel('bunny');
+  await chooseModel('bunny');
 
   let last = null;   // the first frame has no previous frame, so its dt is 0
   function frame(now) {

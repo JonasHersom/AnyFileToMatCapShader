@@ -11,19 +11,10 @@
 
 import { computeBounds, computeSmoothNormals } from './geometry.js';
 
-export const MAX_OBJ_BYTES = 100 * 1024 * 1024;
-
 export async function loadObjFromUrl(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Could not download ${url} (${response.status}).`);
   return parseObj(await response.text());
-}
-
-export async function loadObjFromFile(file) {
-  if (file.size > MAX_OBJ_BYTES) {
-    throw new Error(`The file is too large (${(file.size / 1048576).toFixed(0)} MB, the limit is ${MAX_OBJ_BYTES / 1048576} MB).`);
-  }
-  return parseObj(await file.text());
 }
 
 export async function parseObj(text) {

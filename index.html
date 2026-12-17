@@ -9,12 +9,8 @@
   <script src="./coi-serviceworker.js"></script>
   <link rel="stylesheet" href="/src/style.css">
   <style>
-    /* App-specific overrides.
-       Vite's build puts the stylesheet link AFTER this block, so a rule here with the same
-       specificity as one in src/style.css LOSES in the built site (main kept its max-width and
-       padding, and the canvas its border: 1158 px wide on a wide screen) while `npm run dev` looks
-       right. So these selectors must be more specific than the ones in style.css; test/layout.test.mjs
-       checks that. */
+    /* The page-specific layout and component styles live here. src/style.css contains only the
+       shared theme tokens and base document rules. */
     body { overflow: hidden; }
     body > main { max-width: none; padding: 0; margin: 0; height: 100vh; height: 100dvh; }
     body canvas { border: none; width: 100%; height: 100%; display: block; max-width: none; }

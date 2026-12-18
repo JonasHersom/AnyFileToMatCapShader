@@ -1,6 +1,6 @@
 # AnyFileToMatCapShader
 
-Drop in (almost) any file, turn it into an image, turn the image into a **MatCap**, and shade a 3D model with it. Everything runs in the browser with WebGPU; nothing is uploaded anywhere.
+[Try it in your browser](https://www.student.dtu.dk/~s244767/Project/) Drop in (almost) any file, turn it into an image, turn the image into a **MatCap**, and shade a 3D model with it. Everything runs in the browser with WebGPU; nothing is uploaded anywhere.
 
 A MatCap ("material capture") is a picture of a lit sphere. The shader looks up each pixel's colour in that picture using only the direction the surface faces, as seen from the camera: no lights, no textures, no UV coordinates.
 
@@ -30,43 +30,6 @@ npm run build:convert   # needs bun (https://bun.sh)
 
 This builds `src/convert/` (convert's own build, a few minutes and a few hundred MB) and installs the result in `public/convert/` (ignored by git). If it stops with errors about missing exports or "was not patched", see Troubleshooting below. Without it the app tells you so when you drop a file it cannot read itself; nothing else is affected. Run it again after updating `src/convert/`.
 
-### Putting it on a web server
-
-```
-npm run build        # or: bun run build   (NOT `bun build`, that is bun's own bundler and does not run Vite)
-```
-
-Upload the whole `dist/` folder (it includes the converter, a few hundred MB) to any folder of a static web server, it uses relative paths and works from a sub-folder such as `https://server/~username/project/`. Two things to know:
-
-- **ffmpeg needs a cross-origin isolated page**, which a page only is when the server sends the headers `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. `npm run dev` and `npm run preview` send them. A plain static host usually cannot, so the page loads `coi-serviceworker.js`, which adds the headers with a service worker. That needs **HTTPS** (or localhost) and service workers not being blocked (some private-browsing modes block them). **The first visit reloads once** when the worker takes over. If the server can send the two headers itself, the worker does nothing. Without isolation, conversions that use ffmpeg (audio, video, many images) fail with "can't run without multithreading", and the error message says that the page is not isolated.
-- **Open the browser's console if something is off:** `[coi-serviceworker] could not register …` means the worker was blocked, and `[convert-adapter] … animation frames per second` / `… in N s` lines show what the converter did.
-
-### Troubleshooting
-
-- **`npm` is blocked in PowerShell** ("running scripts is disabled"): use `npm.cmd` or a `cmd` window, or run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` first.
-- **`bun` not found after installing it:** the installer puts it in `%USERPROFILE%\.bun\bin`; add that folder to your PATH and open a new terminal. (Do not install bun with `npm install -g bun`, npm blocks its install script.)
-- **`build:convert` fails with `"SimpleTTS" is not exported` or "was not patched":** convert patches its downloaded sources with `git apply`, which needs git on the PATH. The script already stops git from looking at this project's repo (that made it skip the patches). If it still fails, delete `src/convert/built` and `src/convert/.cache`, then run `npm run build:convert -- --force`.
-
-- **The built site looks different from `npm run dev` (e.g. the 3D view is not full screen):** the built site loads `src/style.css` after the inline `<style>` of `index.html`, so a rule in both with the same specificity is won by `style.css`. The app's rules there are therefore more specific (`body > main`, `body canvas`); `test/layout.test.mjs` fails if a new one ties.
-- **Dropping a PDF / SVG / document does not work, but PNG / JPG do:** only images skip the converter. Check that `public/convert/index.html` and `public/convert/ready.json` exist (they are made by `npm run build:convert`), **restart `npm run dev`** (the dev server only looks at `public/` when it starts), then try again. The message in the status bar says what went wrong; for more, open the browser console (F12). To test the converter exactly as a real server would serve it: `npm run build`, then `npm run preview`.
-
-## Building and deploying
-
-```
-npm run build:convert   # once, see above
-npm run build           # -> dist/
-```
-
-`dist/` uses relative URLs (`base: './'`), so it can be uploaded to any folder of a web server, e.g. `https://server/~username/project/`.
-
-For the converter's multi-threaded parts (ffmpeg, i.e. video files) the server should send these headers on **all** files; `npm run dev` and `npm run preview` already do:
-
-```
-Cross-Origin-Opener-Policy: same-origin
-Cross-Origin-Embedder-Policy: require-corp
-```
-
-Without them everything else still works.
 
 ## How it is built
 
